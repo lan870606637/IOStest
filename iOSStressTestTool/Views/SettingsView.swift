@@ -7,6 +7,7 @@ struct SettingsView: View {
     @State private var environmentChecks: [HostEnvironmentCheck] = []
     @State private var appiumState = "未启动"
     @State private var wdaStatus = ""
+    @State private var wirelessCheckStatus = ""
 
     var body: some View {
         ScrollView {
@@ -159,6 +160,48 @@ struct SettingsView: View {
                                 .foregroundColor(.secondary)
                                 .lineLimit(1)
                         }
+                    }
+                    .padding(8)
+                }
+
+                // 自动化连接
+                GroupBox("自动化连接（iPhone）") {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Picker("连接方式", selection: $config.automationConnectionMode) {
+                            ForEach(AutomationConnectionMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(maxWidth: 480)
+
+                        HStack {
+                            Text("目标设备 UDID")
+                                .frame(width: 140, alignment: .trailing)
+                            TextField("必填，请填写与 WDA 地址对应的设备 UDID", text: $config.wirelessDeviceUDID)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 8) {
+                            Text("WDA 主机")
+                                .frame(width: 140, alignment: .trailing)
+                            TextField("IP 或 .local 主机名，例如 iphone15.local", text: $config.wdaHost)
+                                .textFieldStyle(.roundedBorder)
+                            Text("端口")
+                            TextField("8100", value: $config.wdaPort, format: .number)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 76)
+                        }
+                        HStack(spacing: 12) {
+                            Button("检测 WDA") { checkWirelessWDA() }
+                            Text(wirelessCheckStatus)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .lineLimit(2)
+                        }
+                        .padding(.leading, 148)
+                        Text("USB 模式沿用原 Appium 流程。Wi-Fi 模式会把 appium:webDriverAgentUrl 与 wdaRemotePort 传给 Appium，连接已经在 iPhone 上运行且本机可访问的 WDA；Appium 进程需由终端/lan-web 启动（或已授予“本地网络”权限）。建议优先填写 .local 主机名，IP 变化时更稳。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                     .padding(8)
                 }
@@ -368,6 +411,38 @@ struct SettingsView: View {
             await DeviceSessionManager.shared.requestWDAReinstall()
             await MainActor.run {
                 wdaStatus = "已请求：下次会话将重装 WDA（约 5–10 分钟）"
+            }
+        }
+    }
+
+    private func checkWirelessWDA() {
+        let host = config.wdaHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else {
+            wirelessCheckStatus = "请先填写 WDA 主机"
+            return
+        }
+        guard let base = DeviceSessionManager.normalizeWDA(host: host, port: config.wdaPort)?.url,
+              let statusURL = URL(string: base + "/status") else {
+            wirelessCheckStatus = "WDA 地址无效"
+            return
+        }
+        wirelessCheckStatus = "检测中..."
+        Task {
+            var request = URLRequest(url: statusURL)
+            request.timeoutInterval = 8
+            do {
+                let (data, response) = try await URLSession.shared.data(for: request)
+                guard let http = response as? HTTPURLResponse, http.statusCode < 400,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let value = json["value"] as? [String: Any],
+                      (value["ready"] as? Bool) == true else {
+                    wirelessCheckStatus = "WDA 未就绪（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)）"
+                    return
+                }
+                let version = (value["build"] as? [String: Any])?["version"] as? String ?? "?"
+                wirelessCheckStatus = "WDA 已就绪 · 版本 \(version) · \(base)"
+            } catch {
+                wirelessCheckStatus = "WDA 不可达：\(error.localizedDescription)"
             }
         }
     }

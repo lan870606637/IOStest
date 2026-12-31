@@ -26,10 +26,13 @@ final class DeviceService: ObservableObject {
 
         await MainActor.run {
             self.devices = simulators + physicals
-            // 如果当前选中设备已断开，清除选中
-            if let selected = selectedDevice,
-               !devices.contains(where: { $0.udid == selected.udid && $0.status == .connected }) {
-                selectedDevice = nil
+            // 同一 UDID 刷新为最新连接方式/USB+Wi-Fi 配对信息；断开才清除选中。
+            if let selected = selectedDevice {
+                if let refreshed = devices.first(where: { $0.udid == selected.udid && $0.status == .connected }) {
+                    selectedDevice = refreshed
+                } else {
+                    selectedDevice = nil
+                }
             }
         }
     }
@@ -70,7 +73,8 @@ final class DeviceService: ObservableObject {
                         modelName: name,
                         screenWidth: screenSize.width,
                         screenHeight: screenSize.height,
-                        isAvailable: isAvailable
+                        isAvailable: isAvailable,
+                        connectionType: .simulator
                     ))
                 }
             }
@@ -179,7 +183,8 @@ final class DeviceService: ObservableObject {
                 modelName: productType.isEmpty ? name : productType,
                 screenWidth: size.width,
                 screenHeight: size.height,
-                isAvailable: true
+                isAvailable: true,
+                connectionType: .usb
             ))
         }
 
@@ -218,9 +223,20 @@ final class DeviceService: ObservableObject {
 
         var physicals: [DeviceInfo] = []
         for device in deviceList {
-            guard let hardware = device["hardwareProperties"] as? [String: Any],
-                  let props = device["deviceProperties"] as? [String: Any],
-                  let connection = device["connectionProperties"] as? [String: Any] else { continue }
+            // Xcode 27 同时提供旧字段与 properties.* 新结构；旧字段未来会移除，
+            // 所以这里优先读旧字段，读不到时再回退到新结构。
+            let nested = device["properties"] as? [String: Any] ?? [:]
+            let hardware = device["hardwareProperties"] as? [String: Any]
+                ?? nested["hardware"] as? [String: Any] ?? [:]
+            let props = device["deviceProperties"] as? [String: Any]
+                ?? nested["state"] as? [String: Any] ?? [:]
+            let connection = device["connectionProperties"] as? [String: Any]
+                ?? nested["connection"] as? [String: Any] ?? [:]
+
+            // devicectl 在 Xcode 27 也会列出模拟器；模拟器由 simctl 路径负责。
+            let fidelity = hardware["deviceFidelity"] as? String
+                ?? hardware["reality"] as? String ?? "physical"
+            if fidelity != "physical" { continue }
 
             // 只保留有真实 UDID 的条目 (iOS 14 等老设备在 devicectl 中只有 identifier、无 UDID，
             // 交由 libimobiledevice 路径发现)
@@ -228,9 +244,33 @@ final class DeviceService: ObservableObject {
 
             let name = (props["name"] as? String) ?? (hardware["marketingName"] as? String) ?? "Unknown"
             let marketingName = hardware["marketingName"] as? String ?? name
-            let osVersion = props["osVersionNumber"] as? String ?? "Unknown"
+            let software = nested["software"] as? [String: Any]
+            let versionValue = props["osVersionNumber"]
+                ?? (software?["osVersionNumber"] as? [String: Any])?["stringValue"]
+            let osVersion = versionValue as? String ?? "Unknown"
             let tunnelState = connection["tunnelState"] as? String ?? ""
+            let deviceState = props["state"] as? String ?? ""
+            let transportType = connection["transportType"] as? String ?? ""
+            let pairingState = connection["pairingState"] as? String ?? ""
+            let hostnames = connection["potentialHostnames"] as? [String]
+                ?? connection["localHostnames"] as? [String] ?? []
             let productType = hardware["productType"] as? String ?? ""
+            let isWirelessTransport = transportType == "localNetwork"
+            let isWirelessPaired = pairingState == "paired" && (isWirelessTransport || !hostnames.isEmpty)
+            let isConnected = tunnelState == "connected"
+                || (isWirelessTransport && pairingState == "paired" && deviceState != "unavailable")
+            let connectionType: DeviceConnectionType = isWirelessTransport
+                ? .wifi : (transportType == "wired" ? .usb : .unknown)
+
+            // libimobiledevice 先发现同一台 USB 设备时，这里补充 Wi-Fi 可用信息，
+            // 不覆盖 USB 主连接，也不重复插入同一 UDID。
+            if let index = physicals.firstIndex(where: { $0.udid == udid }) {
+                if isWirelessPaired { physicals[index].wirelessAvailable = true }
+                if isWirelessTransport && isConnected && physicals[index].status != .connected {
+                    physicals[index].status = .connected
+                }
+                continue
+            }
 
             let size = CoordinateAdapter.resolution(forProductType: productType) ?? (390, 844)
 
@@ -238,18 +278,20 @@ final class DeviceService: ObservableObject {
                 udid: udid,
                 name: name,
                 deviceType: .physical,
-                status: tunnelState == "connected" ? .connected : .disconnected,
+                status: isConnected ? .connected : .disconnected,
                 osVersion: "iOS \(osVersion)",
                 modelName: marketingName,
                 screenWidth: size.width,
                 screenHeight: size.height,
                 isAvailable: true,
-                coreDeviceID: device["identifier"] as? String
+                coreDeviceID: device["identifier"] as? String,
+                connectionType: connectionType,
+                wirelessAvailable: isWirelessPaired
             ))
         }
 
         if !physicals.isEmpty {
-            logger.info("devicectl 发现 \(physicals.count) 台真机: \(physicals.map { "\($0.name)(\($0.udid))" }.joined(separator: ", "))")
+            logger.info("devicectl 发现 \(physicals.count) 台真机: \(physicals.map { "\($0.name)(\($0.udid), \($0.connectionDisplayName))" }.joined(separator: ", "))")
         }
         return physicals
     }
@@ -281,7 +323,8 @@ final class DeviceService: ObservableObject {
                 modelName: name,
                 screenWidth: 390,
                 screenHeight: 844,
-                isAvailable: true
+                isAvailable: true,
+                connectionType: .unknown
             ))
         }
         return devices
@@ -308,7 +351,8 @@ final class DeviceService: ObservableObject {
             modelName: name,
             screenWidth: 390,
             screenHeight: 844,
-            isAvailable: true
+            isAvailable: true,
+            connectionType: .unknown
         )
     }
 

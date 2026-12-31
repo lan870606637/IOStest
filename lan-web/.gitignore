@@ -6,3 +6,8 @@ tasks_data.json
 tasks_data.json.tmp
 __pycache__/
 screenshots/
+ios_config.json
+.appium.log
+.appium.log.boot
+.wda.log
+.wda-*.xctestrun

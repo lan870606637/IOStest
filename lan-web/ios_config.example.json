@@ -1,0 +1,10 @@
+{
+  "connectionMode": "auto",
+  "udid": "",
+  "wdaHost": "iphone15.coredevice.local",
+  "wdaPort": 8100,
+  "platformVersion": "27.3",
+  "autoStartWDA": true,
+  "autoStartAppium": true,
+  "appiumUrl": "http://127.0.0.1:4723"
+}

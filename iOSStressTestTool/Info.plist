@@ -32,5 +32,7 @@
     <string>Copyright © 2026. All rights reserved.</string>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>用于通过局域网连接 iPhone 上已运行的 WebDriverAgent，并发现已配对的无线调试设备。</string>
 </dict>
 </plist>

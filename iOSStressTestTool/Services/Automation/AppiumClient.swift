@@ -23,13 +23,14 @@ final class AppiumClient {
 
     private func request(_ method: String,
                          _ path: String,
-                         body: [String: Any]? = nil) async throws -> Any {
+                         body: [String: Any]? = nil, timeout: TimeInterval? = nil) async throws -> Any {
         guard let url = URL(string: path, relativeTo: baseURL) else {
             throw AutomationError.invalidResponse("非法路径 \(path)")
         }
 
         var request = URLRequest(url: url)
         request.httpMethod = method
+        if let timeout { request.timeoutInterval = timeout }
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         if let body {
@@ -109,7 +110,20 @@ final class AppiumClient {
         }
     }
 
-    // MARK: - 页面
+    func isSessionAlive(_ sessionId: String) async -> Bool {
+        let rect = try? await request("GET", "/session/\(sessionId)/window/rect", timeout: 8)
+        return (rect as? [String: Any])?["width"] is NSNumber
+    }
+
+    func matchesWirelessSession(_ id: String, udid: String, wda: String) async -> Bool {
+        guard UUID(uuidString: id) != nil,
+              let caps = try? await request("GET", "/session/\(id)", timeout: 8) as? [String: Any],
+              let device = (caps["udid"] ?? caps["appium:udid"]) as? String,
+              device.lowercased() == udid.lowercased(),
+              (caps["webDriverAgentUrl"] ?? caps["appium:webDriverAgentUrl"]) as? String == wda
+        else { return false }
+        return await isSessionAlive(id)
+    }
 
     func source(sessionId: String) async throws -> String {
         let value = try await request("GET", "/session/\(sessionId)/source")

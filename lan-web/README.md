@@ -1,8 +1,78 @@
 # LAN Web 控制台（任务版）
 
+## 视频流与联调
+
+[Windows 开发接入说明](../docs/windows-mjpeg-integration.md) · [无线测试连接步骤](../docs/wireless-test-setup.md)
+
+使用原 X-Token 请求 `GET /api/stream.mjpeg`。Mac 按已配置的目标 UDID 查找配对隧道，按需连接 WDA 9100（可用 IOS_MJPEG_PORT 指定已配置的 WDA 视频端口）。需要 auto 或 wifi 模式。多路观看共享一路上游，慢客户端跳帧。首帧等待 8 秒后仍不可用返回 503，传输中断时服务重连上游，连续 12 秒无新帧后关闭下游，请客户端重新检查设备身份后再拉流。控制台原有 PNG 截图和控制接口保持兼容。
+
+验证命令为 `python3 scripts/measure_wda_mjpeg.py --relay --seconds 30 --concurrent`。本地测试用 `(cd lan-web && python3 -m unittest test_wireless test_mjpeg)`。
+
+## iPhone Wi-Fi 无线自动化
+
+适用场景：iPhone 用 USB 插在 Windows 上给 ECSDKFW 做有线投屏、PCM 语音注入、APP 日志和声音采集；Mac 通过同一局域网的 Wi-Fi 控制这台 iPhone，为 Windows 提供 lan-web API。原有接口路径、请求体和录屏/任务逻辑不变。
+
+### 1. 一次性准备
+
+1. 在 Xcode 中完成这台 iPhone 的配对，并启用通过网络连接；手机和 Mac 在同一个局域网。保持线插在 Mac 上确认一次后，可在 `xcrun devicectl list devices` 中看到该设备。
+2. Mac 上需要已有可用的 WDA 构建产物（通常 Mac App 曾建立过一次真机会话即可）。`lan-web` 会优先使用已有的 `WebDriverAgent.xctestrun` 快速启动 WDA；找不到时再用 `xcodebuild build-for-testing` 构建。
+3. 复制 `lan-web/ios_config.example.json` 为 `lan-web/ios_config.json`，填写目标 iPhone 的 UDID、WDA 主机和端口。该文件已加入 `.gitignore`。
+
+```json
+{
+  "connectionMode": "auto",
+  "udid": "<目标 iPhone 的 UDID>",
+  "wdaHost": "iphone15.coredevice.local",
+  "wdaPort": 8100,
+  "platformVersion": "27.3",
+  "autoStartWDA": true,
+  "autoStartAppium": true,
+  "appiumUrl": "http://127.0.0.1:4723"
+}
+```
+
+- `connectionMode`：`auto`（默认，优先复用现有会话，没有时按配置建立 Wi-Fi 会话）、`wifi`（只复用匹配的无线会话）、`usb`（只复用未设置远端 WDA 地址的会话）。
+- `wdaHost` 接受 IP、`.local` 主机名、`host:port` 或完整 `http://host:port`。本机拔线后使用 `iphone15.coredevice.local`。从 `xcrun devicectl list devices --json-output -` 查目标 UDID 对应的 `connectionProperties.localHostnames`。填写主机后，建会话只使用该地址。配对隧道在线且主机名匹配时，状态探测使用当前隧道 IP，加快响应。
+- Wi-Fi 模式必须填写 `udid`，并核对主机确属该设备。手动填写的 IP 无法仅凭 WDA 状态反查硬件 UDID；配置了 `udid` 后，lan-web 和 Mac App 都会拒绝复用其他 UDID 的会话，避免串设备。
+- `appiumUrl` 可指定独立端口（例如 `http://127.0.0.1:4731`）以和 Mac App 自己启动的 Appium 隔离；推荐让 Mac App 与 lan-web 共用由终端启动的 `4723`。
+- 环境变量优先于 `ios_config.json`：`IOS_CONNECTION_MODE`、`IOS_UDID`、`IOS_WDA_HOST` / `IOS_WDA_URL`、`IOS_WDA_PORT`、`IOS_PLATFORM_VERSION`、`APPIUM_URL`、`APPIUM_BINARY`、`NODE_BINARY`、`APPIUM_HOME`、`WDA_AUTO_START`、`APPIUM_AUTO_START`、`WDA_LAUNCH_TIMEOUT`、`WDA_XCTESTRUN`、`WDA_PROJECT`、`WDA_DERIVED_DATA`。
+
+### 2. 启动
+
+1. 退出旧的 lan-web 进程，在 Mac 的 IOStest 根目录执行 `bash lan-web/start.sh`。先确认旧进程确实是此项目的 server.py，再停止它。
+2. 配置了无线目标后，lan-web 会自动完成：确保本地 Appium 可用 → 检查 WDA `/status` → 必要时用 `xcodebuild` 拉起 WDA → 通过 `appium:webDriverAgentUrl` 和 `appium:wdaRemotePort` 创建 Appium 会话。启动和故障恢复可能需要一分钟以上。期间请求可能等待、超时或返回 503。Windows 侧可轮询状态，手机可用后再采集画面。
+3. **Appium 进程的“本地网络”权限**：桌面 App 直接启动的 Appium 子进程可能没有局域网访问权限，表现为 Appium 报 `EHOSTUNREACH`。lan-web 在自己的本地 Appium 出现该错误时会校验并重启它（仅当监听的确实是 Appium 进程）；因此推荐由 `lan-web/start.sh` 先启动 Appium，再打开 Mac App（Mac App 会复用 4723）。关闭自动重启可设 `APPIUM_AUTO_START=false`。
+4. 需要 Mac App 保持打开时，可在其「设置 → 自动化连接（iPhone）」选择 Wi-Fi，并填写目标 UDID、WDA 主机和端口；它会和 lan-web 共用同一个 Appium 端口。一个 iPhone 同时只能有一个有效 WDA/Appium 会话。
+
+### 3. `/api/status` 新增字段
+
+原有 `ok`、`session`、`device.width/height`、`recording`、`run` 保持兼容；新增内容如下（失败时也尽量返回设备/WDA 状态）：
+
+- `device.udid`、`device.name`、`device.model`、`device.productType`、`device.osVersion` / `iosVersion`
+- `device.connectionType`：当前自动化链路的连接方式 `usb` / `wifi`（Wi-Fi 会话为 `wifi`）；`device.transport` 是 devicectl 看到的物理链路（`wired` / `localNetwork`）；`device.wireless` 表示是否走 Wi-Fi 自动化
+- `wda`：`reachable`、`ready`、`url`、`version`、`osVersion`、`error`、`source`（`session` / `configured` / `appium_local`）
+- `appium`：`url`、`reachable`、`ready`、`sessionActive`、`sessionStatus`、`sessionId`、`sessionOrigin`（`existing` / `existing_wireless` / `wireless_direct`）
+- `automation`：当前生效的 `mode`、`targetUdid`、`wdaHost`、`wdaPort`、`autoStartWDA`、`appiumUrl` 等配置摘要
+
+### 4. 断线恢复行为
+
+- Appium 报会话失效，或 WDA 代理命令出现 `Could not proxy command...` / `ETIMEDOUT` / `ECONNREFUSED` 等连接中断：lan-web 会丢弃旧会话，重新检查/拉起 WDA 并创建新会话。
+- 读操作（截图、控件树、窗口尺寸、元素查找、当前 App 等）在恢复后自动重试一次；点击、滑动、输入等有副作用的操作如果是在“连接中断”后失败，**不会自动重发**，避免重复操作；该次请求返回 503，下一次请求或 60 秒保活会自动重建会话。
+- 若 `autoStartAppium` 打开且本地 Appium 进程无法访问局域网 WDA，lan-web 只会重启经确认是 Appium 的本地监听进程，然后重试建会话一次。
+- 保活线程会周期性检查会话；WDA 被系统挂起或连接短暂中断后，只要手机保持解锁且在同一 Wi-Fi，下一次请求可自动恢复。
+
+### 5. 限制
+
+- `appium:webDriverAgentUrl` 只能连接**已经在 iPhone 上运行**的 WDA；本项目的自动恢复会用 `xcodebuild test-without-building`（必要时 build-for-testing）启动它。WDA 重装/重新签名仍需切回 USB 模式。
+- Mac 必须保留与 iPhone 的 Xcode 无线配对；手机休眠、切到没有 IPv6/组播的 Wi-Fi、离网或锁屏过久都可能让 WDA 暂时不可达。Windows 侧的语音测试应把手机自动化视为可失败的辅助能力，继续仪表录像与语音注入。
+- 设备型号/名称来自 `xcrun devicectl` 与 Mac App 配置；系统 `devicectl` 偶发失败时字段可能为空，但不会阻断自动化会话。
+- 一台 iPhone 只允许一个会话。不要同时启动多个 Appium 端口去抢同一台 WDA；Mac App 和 lan-web 应指向同一个 Appium。
+- 只有本次实测的 iPhone 15（iOS 27.3）/Xcode 27.3 / Appium 3.9.0 / XCUITest 12.22.3 / WDA 16.17.6 组合被验证；其他 iOS 版本的网络配对和 WDA 启动行为可能不同。
+
+
 ## ECSDKFW 第 50 版的可选 iPhone 控制和双画面录制
 
-1. 在 Mac 的 IOStest 根目录运行 `bash lan-web/start.sh`。如果已有旧服务，先退出旧进程，更新 server.py 后重启。保持 Mac 自动化工具打开，并在录制/预览页点击一次建立 Appium 会话。
+1. 在 Mac 的 IOStest 根目录运行 `bash lan-web/start.sh`。如果已有旧服务，先退出旧进程，更新 server.py 后重启。配置了 `ios_config.json` 时，lan-web 会自动启动 Appium 并按需建立 Wi-Fi WDA 会话；未配置时保持原行为，需要保持 Mac 自动化工具打开并在录制/预览页点击一次建立 USB 会话。
 2. Windows 打开 ECSDKFW 第 50 版，在 MCP 面板点击「配置 iPhone 远程地址」，粘贴 Mac 输出的完整地址（含 ?t= 令牌）。留空确认可移除配置。也可设置 ECSDK_IOS_URL（无路径和查询参数）及 ECSDK_IOS_TOKEN，环境变量优先。
 3. 同一台 Windows 上使用第 50 版的 MCP 连接。stdio 客户端将启动程序改为第 50 版 EXE，参数为 --mcp-stdio。手动 HTTP 模式从新版复制连接配置。重新连接后检查 ios_status 和 ios_screen。使用 ios_observe，传入 instrument=1，可同时查看手机、仪表和控件。控件坐标是 iOS points，手势使用截图像素和 screen_id，截图 90 秒后过期。
 4. 确认 Mac 和语音注入指向同一台手机。先让 ECSDK 仪表正常出画，再按原流程运行 iOS 语音测试。录制器并行探测手机首帧，在仪表初始化完成后最多额外等待 0.9 秒。成功时自动弹出双画面预览，关闭预览不影响录制。输出在 %LOCALAPPDATA%\ECSDKFW\reports\voice 对应用例的 recording.mp4。视频编码 10 fps，左侧按截图更新，最快约每 350 毫秒一张，实际受 Mac 和网络速度限制。
@@ -28,7 +98,7 @@
 
 ## 快速开始
 
-1. Mac 端 App 保持打开，并且至少建立过一次自动化会话（打开「录制/预览」页点一下画面，或执行一次任务）。
+1. USB 模式先在 Mac 端 App 的录制或预览页建立会话并保持打开。Wi-Fi 模式按上文填写无线配置。
 2. 在 Mac 上启动：
 
    ```bash
@@ -102,16 +172,18 @@ Windows 浏览器
    │ HTTP（访问令牌）
    ▼
 lan-web/server.py（独立进程，不改 App）
-   ├─ 复用 Mac App 已建立的 Appium 会话（127.0.0.1:4723）
+   ├─ 复用 Appium 会话或创建 Wi-Fi 会话（127.0.0.1:4723）
    ├─ 任务存储 tasks_data.json（网页独立）
    ├─ 录制：把点击/滑动/长按/按键追加为 TestEvent
    └─ 执行：按轮数循环下发 mobile: tap / dragFromToForDuration /
              touchAndHold / pressButton
 ```
 
-一台 iPhone 同时只能有一个 WDA/Appium 会话。服务不新建会话，只作为第二个客户端复用 Mac App 的会话，并每分钟发一次轻量命令防止会话超时。
+Mac App 和 lan-web 通过 `~/Library/Application Support/iOSStressTestTool/session-create.lock` 串行创建无线会话。两端共享 `wireless-session.id` 作为候选 ID，使用当前 Appium 检查会话的 UDID、WDA 地址和窗口尺寸。过期 ID 会在下一次成功建连时覆盖。Mac 预览关闭时保留共享无线会话，lan-web 每分钟保活。
 
-App 会话发现：优先读 `lan-web/.last_session`，失效后从 App 的 Appium 日志里找最近的会话。
+lan-web 优先检查已保存的会话，再尝试共享 ID 和 Appium 日志。Wi-Fi 模式需要同一目标的运行中 WDA 或可用的 Xcode 测试构建。断线测试和实测数据见[无线真机验证报告](../docs/wifi-verification-2026-12-31.md)。
+
+本地单元测试运行 `(cd lan-web && python3 -m unittest test_wireless)`。真机回归运行 `python3 scripts/verify_lanweb_wireless.py --expect-device-transport localNetwork --duration 90`。脚本会操作“设置”“文件”和 App Store、创建后删除临时任务，最后停留在“设置”。请避开其他测试时段。
 
 ## API
 
@@ -120,6 +192,7 @@ POST 带 `X-Token` 头，GET 用 `?t=` 查询参数。
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET | `/api/status` | 设备/会话 + 录制/执行摘要 |
+| GET | `/api/stream.mjpeg` | 共享 WDA 视频流，multipart/x-mixed-replace |
 | GET | `/api/screen.png` | 当前屏幕截图 |
 | GET | `/api/source` | 当前页面控件树（控件检查器用） |
 | GET | `/api/screenshots/{name}` | 任务截图文件 |
@@ -167,14 +240,15 @@ POST 带 `X-Token` 头，GET 用 `?t=` 查询参数。
 - 服务默认监听 `0.0.0.0`，靠随机令牌保护；只适合可信局域网。
 - 不要把 8088 映射到公网；跨办公点用 Tailscale/WireGuard。
 - 令牌保存在 `lan-web/.token`（已 gitignore），重启后不变。
-- 注意：Mac 上 WDA 的 8100 端口目前对所有网卡开放且无鉴权，建议后续单独收敛。
+- WDA 的控制接口不使用 lan-web 令牌。只在可信网络中使用，避免对外暴露 8100 和 4723。
 
 ## 停止
 
 前台启动用 `Ctrl+C`；后台启动可：
 
 ```bash
-lsof -ti tcp:8088 | xargs kill
+lsof -nP -iTCP:8088 -sTCP:LISTEN
+# 确认是本项目服务后，使用 kill -TERM <PID>
 ```
 
 日志在 `lan-web/.server.log`；链接和令牌在 `lan-web/.url`。

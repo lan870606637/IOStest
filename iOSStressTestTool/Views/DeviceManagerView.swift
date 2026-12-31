@@ -127,6 +127,10 @@ struct DeviceManagerView: View {
                                 Text("型号").foregroundColor(.secondary)
                                 Text(device.modelName)
                             }
+                            GridRow {
+                                Text("连接").foregroundColor(.secondary)
+                                Text(device.connectionDisplayName)
+                            }
                         }
                         .font(.callout)
                     }
@@ -216,6 +220,7 @@ struct DeviceRow: View {
                 HStack(spacing: 8) {
                     Text(device.osVersion)
                     Text(device.deviceType.displayName)
+                    Text(device.connectionDisplayName)
                     Text(device.resolution)
                 }
                 .font(.caption)

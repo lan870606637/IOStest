@@ -12,6 +12,8 @@ IOStest LAN Web 控制台
 """
 
 import base64
+import fcntl
+from contextlib import contextmanager
 import copy
 import datetime
 import hmac
@@ -31,14 +33,31 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-ROOT = Path(__file__).resolve().parent
-APPIUM = os.environ.get("APPIUM_URL", "http://127.0.0.1:4723").rstrip("/")
-APPIUM_LOG = Path(
-    os.environ.get(
-        "APPIUM_LOG",
-        str(Path.home() / "Library/Application Support/iOSStressTestTool/logs/appium-server.log"),
-    )
+import mjpeg
+from wireless import (
+    AutomationConfig,
+    WDALauncher,
+    appium_is_ready,
+    build_wireless_capabilities,
+    classify_connection,
+    ensure_appium_running,
+    find_device_record,
+    find_ready_wda,
+    list_device_records,
+    session_matches_target,
+    wda_base_url,
+    wda_status,
 )
+
+ROOT = Path(__file__).resolve().parent
+AUTOMATION = AutomationConfig.load()
+APPIUM = (os.environ.get("APPIUM_URL") or AUTOMATION.appium_url or "http://127.0.0.1:4723").rstrip("/")
+APPIUM_LOG = Path(
+    os.environ.get("APPIUM_LOG")
+    or AUTOMATION.appium_log
+    or str(Path.home() / "Library/Application Support/iOSStressTestTool/logs/appium-server.log")
+)
+AUTO_APPIUM_LOG = Path(AUTOMATION.auto_appium_log)
 MAC_TASKS_FILE = Path(
     os.environ.get(
         "MAC_TASKS_FILE",
@@ -183,6 +202,24 @@ def is_invalid_session(message):
     )
 
 
+def is_lost_connection(message):
+    """Appium 无法连接 WDA 的典型错误（WDA 退出 / Wi-Fi 断开 / 手机休眠）。"""
+    m = (message or "").lower()
+    return any(fragment in m for fragment in (
+        "could not proxy command to the remote server",
+        "connect etimedout",
+        "connect econnrefused",
+        "connect ehostunreach",
+        "econnreset",
+        "socket hang up",
+        "connection reset",
+        "broken pipe",
+        "instrumentation process is not running",
+        "webdriveragent is not running",
+        "unable to connect to wda",
+    ))
+
+
 def appium_http(method, url, body=None, timeout=20.0):
     data = None
     if body is not None:
@@ -215,11 +252,43 @@ def appium_http(method, url, body=None, timeout=20.0):
         raise AppiumError("Appium 响应超时", "appium_timeout", 504)
 
 
+SHARED_DIR = Path.home() / "Library/Application Support/iOSStressTestTool"
+SHARED_SESSION = SHARED_DIR / "wireless-session.id"
+
+
+@contextmanager
+def session_creation_lock():
+    if not AUTOMATION.can_create_wireless:
+        yield
+        return
+    SHARED_DIR.mkdir(parents=True, exist_ok=True)
+    with (SHARED_DIR / "session-create.lock").open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def shared_candidate():
+    try:
+        return str(uuid.UUID(SHARED_SESSION.read_text().strip()))
+    except (OSError, ValueError):
+        return None
+
+
 class Hub:
     def __init__(self):
         self.lock = threading.RLock()
         self.discover_lock = threading.Lock()
+        self.meta_lock = threading.Lock()
         self.session = None
+        self.session_origin = None
+        self.session_wda_url = None
+        self.session_caps = {}
+        self._caps_cache = {}
+        self._devices_cache = (0.0, None, None)
+        self._wda_cache = {"key": None, "at": 0.0, "value": None}
+        self._appium_cache = {"at": 0.0, "value": None}
+        self.last_auto_attempt = 0.0
+        self.wda_launcher = WDALauncher(AUTOMATION, log)
         try:
             saved = LAST_SESSION_FILE.read_text(encoding="utf-8").strip()
             if saved:
@@ -231,23 +300,40 @@ class Hub:
         self.last_error = None
 
     def log_candidates(self, limit=12):
-        try:
-            size = APPIUM_LOG.stat().st_size
-            with open(APPIUM_LOG, "rb") as f:
-                # Appium 日志会持续增长；会话创建行可能在文件很靠前的位置。
-                # 正常不超过几十 MB，整文件读一次足够；超大时只读尾部。
-                if size > 20_000_000:
-                    f.seek(size - 20_000_000)
-                text = f.read().decode("utf-8", "replace")
-        except OSError:
-            return []
-        found = SESSION_RE.findall(text)
         seen, ordered = set(), []
-        for sid in reversed(found):
-            if sid not in seen:
-                seen.add(sid)
-                ordered.append(sid)
+        for path in (APPIUM_LOG, AUTO_APPIUM_LOG):
+            try:
+                size = path.stat().st_size
+                with open(path, "rb") as f:
+                    # Appium 日志会持续增长；会话创建行可能在文件很靠前的位置。
+                    # 正常不超过几十 MB，整文件读一次足够；超大时只读尾部。
+                    if size > 20_000_000:
+                        f.seek(size - 20_000_000)
+                    text = f.read().decode("utf-8", "replace")
+            except OSError:
+                continue
+            for sid in reversed(SESSION_RE.findall(text)):
+                if sid not in seen:
+                    seen.add(sid)
+                    ordered.append(sid)
         return ordered[:limit]
+
+    def _session_capabilities(self, sid, fresh=False):
+        if not sid:
+            return {}
+        if not fresh and sid in self._caps_cache:
+            return self._caps_cache[sid]
+        try:
+            status, payload = appium_http(
+                "GET", "%s/session/%s" % (APPIUM, sid), timeout=8.0
+            )
+        except AppiumError:
+            return {}
+        value = payload.get("value") if isinstance(payload, dict) else None
+        capabilities = value if status < 400 and isinstance(value, dict) else {}
+        if capabilities:
+            self._caps_cache[sid] = capabilities
+        return capabilities
 
     def _validate(self, sid):
         status, payload = appium_http(
@@ -264,66 +350,413 @@ class Hub:
             return int(value["width"]), int(value["height"])
         return None
 
-    def discover(self):
-        with self.discover_lock:
-            if self.session:
-                size = self._validate(self.session)
-                if size:
-                    self.size = size
-                    self.validated = time.time()
-                    self.last_error = None
-                    return self.session
-                self.session = None
+    def _usable_session(self, sid):
+        """Validate an Appium session and make sure it belongs to the configured target."""
+        capabilities = self._session_capabilities(sid)
+        if AUTOMATION.mode == "wifi" and not AUTOMATION.udid:
+            return None
+        if not capabilities:
+            # 旧日志里的会话可能属于另一个 Appium 实例；不能据此判定串设备。
+            return None
+        if AUTOMATION.udid and not session_matches_target(capabilities, AUTOMATION.udid):
+            found = (capabilities or {}).get("udid") or "未知设备"
+            self.last_error = (
+                "发现 Appium 会话属于 %s，但已配置目标 UDID 为 %s；为避免串设备已跳过"
+                % (found, AUTOMATION.udid)
+            )
+            return None
+        wda = capabilities.get("webDriverAgentUrl") or capabilities.get("appium:webDriverAgentUrl")
+        if AUTOMATION.mode == "usb" and wda:
+            return None
+        if AUTOMATION.mode == "wifi" and not wda:
+            return None
+        if wda and AUTOMATION.wda_host and wda.rstrip("/") not in AUTOMATION.candidate_wda_urls():
+            return None
+        try:
+            size = self._validate(sid)
+        except AppiumError as exc:
+            # 换线/断网时 Appium 可能还挂着旧 WDA 请求，window/rect 超时即视为失效会话。
+            log("校验 Appium 会话 %s…失败（%s），按失效处理" % (sid[:8], exc.code))
+            return None
+        if not size:
+            self._caps_cache.pop(sid, None)
+            return None
+        return size, capabilities
 
-            for sid in self.log_candidates():
-                size = self._validate(sid)
-                if size:
-                    self.session = sid
-                    self.size = size
-                    self.validated = time.time()
-                    self.last_error = None
-                    try:
-                        LAST_SESSION_FILE.write_text(sid + "\n", encoding="utf-8")
-                    except OSError:
-                        pass
+    def _remember_session(self, sid, size, capabilities, origin):
+        self.session = sid
+        self.size = size
+        self.session_caps = capabilities or {}
+        self.session_origin = origin
+        self.session_wda_url = (
+            self.session_caps.get("webDriverAgentUrl")
+            or self.session_caps.get("appium:webDriverAgentUrl")
+            or self.session_wda_url
+        )
+        self.validated = time.time()
+        self.last_error = None
+        try:
+            if self.session_wda_url and AUTOMATION.can_create_wireless:
+                temp = SHARED_SESSION.with_suffix(".tmp")
+                temp.write_text(sid, encoding="utf-8")
+                temp.replace(SHARED_SESSION)
+            LAST_SESSION_FILE.write_text(sid + "\n", encoding="utf-8")
+        except OSError:
+            pass
+
+    def _drop_session(self):
+        self.session = None
+        self.session_origin = None
+        self.session_wda_url = None
+        self.session_caps = {}
+        self.size = None
+        self.validated = 0.0
+
+    def _device_records(self, force=False):
+        now = time.time()
+        with self.meta_lock:
+            cached_at, records, error = self._devices_cache
+            if not force and records is not None and now - cached_at < 8.0:
+                return records, error
+        try:
+            records, error = list_device_records(timeout=15), None
+        except Exception as exc:
+            records, error = [], str(exc)
+        with self.meta_lock:
+            self._devices_cache = (time.time(), records, error)
+        return records, error
+
+    def _device_record(self, udid, force=False):
+        if not udid:
+            return None
+        records, _error = self._device_records(force=force)
+        return find_device_record(udid, records)
+
+    def _create_wireless_session(self):
+        """Connect Appium to an already-running (or auto-started) Wi-Fi WDA."""
+        if not AUTOMATION.can_create_wireless:
+            raise AppiumError(
+                "没有可复用的 Appium 会话，且未配置无线目标 UDID；无法创建 Wi-Fi 会话",
+                "no_session", 503,
+            )
+        appium_host = (urlparse(APPIUM).hostname or "").lower()
+        try:
+            ensure_appium_running(AUTOMATION, log)
+        except Exception as exc:
+            raise AppiumError(str(exc), "appium_down", 503)
+
+        record = self._device_record(AUTOMATION.udid, force=True)
+        urls = AUTOMATION.candidate_wda_urls(None if AUTOMATION.wda_host else record)
+        if not urls:
+            raise AppiumError(
+                "未配置 WDA 地址，且 devicectl 也没有返回目标手机的主机名",
+                "no_session", 503,
+            )
+        url, status, _all = find_ready_wda(urls, timeout=1.5, total_timeout=5.0, record=record)
+        if not url and (record or {}).get("tunnelState") == "unavailable":
+            raise AppiumError("目标 iPhone 离线，请解锁并检查 Wi-Fi 与 Xcode 配对", "device_offline", 503)
+        if not url:
+            log("WDA 无线未就绪，尝试启动：%s" % ", ".join(urls[:3]))
+            url, launch_result = self.wda_launcher.ensure_started(
+                AUTOMATION.udid,
+                lambda: AUTOMATION.candidate_wda_urls(
+                    None if AUTOMATION.wda_host else self._device_record(AUTOMATION.udid, force=True)
+                ),
+            )
+            if not url:
+                detail = launch_result or (
+                    (status or {}).get("error") if isinstance(status, dict) else ""
+                )
+                raise AppiumError(
+                    "WDA 无线不可用：%s" % (detail or "WDA /status 未 ready"),
+                    "no_session", 503,
+                )
+        platform_version = (
+            AUTOMATION.platform_version
+            or (record or {}).get("osVersion")
+            or ""
+        )
+        capabilities = build_wireless_capabilities(
+            AUTOMATION, AUTOMATION.udid, platform_version, url
+        )
+        http_status, payload, message = 0, {}, ""
+        for attempt in (0, 1):
+            log("创建无线 Appium 会话: udid=%s, wda=%s%s" % (
+                AUTOMATION.udid, url, "（重试）" if attempt else ""
+            ))
+            http_status, payload = appium_http(
+                "POST", "%s/session" % APPIUM,
+                {"capabilities": {"alwaysMatch": capabilities}}, timeout=150.0,
+            )
+            if http_status < 400:
+                break
+            message = value_message(payload) or ("HTTP %s" % http_status)
+            lowered = message.lower()
+            lan_failure = any(token in lowered for token in (
+                "ehostunreach", "econnrefused", "etimedout",
+            ))
+            if (attempt == 0 and lan_failure and AUTOMATION.auto_start_appium
+                    and appium_host in ("127.0.0.1", "localhost", "::1")):
+                log("Appium 进程无法访问无线 WDA，尝试重启为由 lan-web 管理的本地 Appium…")
+                try:
+                    ensure_appium_running(AUTOMATION, log, restart_existing=True)
+                    continue
+                except Exception as exc:
+                    message += "；自动重启 Appium 失败：%s" % exc
+                    break
+            break
+        if http_status >= 400:
+            raise AppiumError("创建无线 Appium 会话失败：%s" % message, "no_session", 503)
+        value = payload.get("value") if isinstance(payload, dict) else None
+        sid = value.get("sessionId") if isinstance(value, dict) else None
+        if not sid:
+            raise AppiumError("Appium 创建无线会话没有返回 sessionId", "no_session", 503)
+        size = self._validate(sid)
+        if not size:
+            raise AppiumError("无线 Appium 会话已创建但无法读取窗口尺寸", "no_session", 503)
+        returned_caps = value.get("capabilities") if isinstance(value, dict) else None
+        actual_caps = returned_caps if isinstance(returned_caps, dict) and returned_caps else capabilities
+        actual_caps.setdefault("udid", AUTOMATION.udid)
+        actual_caps.setdefault("webDriverAgentUrl", url)
+        self.session_wda_url = url
+        self._caps_cache[sid] = actual_caps
+        log("已创建无线 Appium 会话 %s…（%s×%s pt，%s）" % (sid[:8], size[0], size[1], url))
+        return sid, size, actual_caps
+
+    def discover(self, allow_create=True):
+        with self.discover_lock, session_creation_lock():
+            dropped = set()
+            if self.session:
+                usable = self._usable_session(self.session)
+                if usable:
+                    if not self.session_origin:
+                        self._remember_session(self.session, *usable, "existing")
+                    else:
+                        self.size, self.session_caps = usable
+                        self.validated = time.time()
+                    return self.session
+                dropped.add(self.session)
+                self._drop_session()
+
+            candidate = shared_candidate() if AUTOMATION.can_create_wireless else None
+            for sid in dict.fromkeys([candidate] + self.log_candidates()):
+                if not sid or sid in dropped:
+                    continue
+                usable = self._usable_session(sid)
+                if usable:
+                    size, capabilities = usable
+                    origin = "existing"
+                    if capabilities.get("webDriverAgentUrl") or capabilities.get("appium:webDriverAgentUrl"):
+                        origin = "existing_wireless"
+                    self._remember_session(sid, size, capabilities, origin)
                     log("已连接 Appium 会话 %s…（%s×%s pt）" % (sid[:8], size[0], size[1]))
                     return sid
 
+            if allow_create and AUTOMATION.can_create_wireless:
+                try:
+                    sid, size, capabilities = self._create_wireless_session()
+                    self._remember_session(sid, size, capabilities, "wireless_direct")
+                    return sid
+                except AppiumError as exc:
+                    self.last_error = str(exc)
+                    raise
+
             msg = self.last_error or (
-                "没有可用的 Appium 会话：请保持 Mac 端程序打开，"
-                "并在「录制/预览」页点一次画面（或执行一次任务）建立会话。"
+                "没有可用的 Appium 会话：请保持 Mac 端程序打开并在预览页建立一次会话，"
+                "或配置无线目标 UDID/WDA 地址后由 lan-web 创建 Wi-Fi 会话。"
             )
             self.last_error = msg
             raise AppiumError(msg, "no_session", 503)
 
-    def get(self, force=False):
+    def get(self, force=False, allow_create=True):
         with self.lock:
             if self.session and not force and (time.time() - self.validated) < 20:
                 return self.session
-            return self.discover()
+            return self.discover(allow_create=allow_create)
 
     def session_call(self, suffix, method="GET", body=None, timeout=20.0):
         with self.lock:
             for attempt in (0, 1):
                 sid = self.get(force=(attempt == 1))
-                status, payload = appium_http(
-                    method, "%s/session/%s%s" % (APPIUM, sid, suffix), body, timeout
-                )
+                try:
+                    status, payload = appium_http(
+                        method, "%s/session/%s%s" % (APPIUM, sid, suffix), body, timeout
+                    )
+                except AppiumError as exc:
+                    if exc.code not in ("appium_timeout", "appium_down"):
+                        raise
+                    self._drop_session()
+                    self.last_error = str(exc)
+                    if attempt == 0 and self._safe_to_retry(suffix, method, body):
+                        continue
+                    if attempt == 0 and AUTOMATION.can_create_wireless:
+                        threading.Thread(target=connect_session_async, daemon=True).start()
+                    raise
                 if status < 400:
                     self.validated = time.time()
                     return payload.get("value") if isinstance(payload, dict) else None
                 message = value_message(payload)
-                if is_invalid_session(message):
-                    self.session = None
-                    self.last_error = "Appium 会话已失效，正在重新查找…"
+                invalid = is_invalid_session(message)
+                lost = is_lost_connection(message)
+                if invalid or lost:
+                    self._drop_session()
+                    self.last_error = (
+                        "Appium 会话已失效，正在重新建立…" if invalid
+                        else "自动化连接中断，正在重新建立会话…"
+                    )
                     if attempt == 0:
-                        continue
+                        # 读操作/查询可以安全重试；手势等有副作用的操作只在明确
+                        # invalid session（命令未执行）时重试，连接中断则先重启会话，
+                        # 把本次动作报错给调用方，避免重复点击/输入。
+                        if invalid or self._safe_to_retry(suffix, method, body):
+                            continue
+                        self.last_error = "自动化连接中断，正在后台重建 Appium 会话"
+                        threading.Thread(target=connect_session_async, daemon=True).start()
+                        raise AppiumError(
+                            "设备连接中断，未自动重试本次操作（避免重复执行）：%s" % message,
+                            "session_lost",
+                            503,
+                        )
                 raise AppiumError(
                     message or ("Appium 返回 HTTP %s" % status),
                     "appium_error",
                     502 if status >= 500 else 400,
                 )
             raise AppiumError("Appium 会话已失效，且没有找到新会话", "no_session", 503)
+
+    @staticmethod
+    def _safe_to_retry(suffix, method, body):
+        if method == "GET" or suffix in ("/window/rect", "/element", "/elements"):
+            return True
+        if suffix == "/execute/sync" and isinstance(body, dict):
+            script = body.get("script")
+            if script in ("mobile: activeAppInfo", "mobile: queryAppState"):
+                return True
+            if script == "mobile: alert":
+                args = body.get("args") or []
+                payload = args[0] if args and isinstance(args[0], dict) else {}
+                return payload.get("action") == "getButtons"
+        return False
+
+    def _probe_wda(self, record, urls, source):
+        key = (tuple(urls), source, (record or {}).get("tunnelIPAddress"))
+        now = time.time()
+        if self._wda_cache.get("key") == key and now - self._wda_cache.get("at", 0.0) < 5.0:
+            return self._wda_cache["value"]
+        ready_url, first, all_statuses = find_ready_wda(urls, timeout=1.0, total_timeout=3.0, record=record)
+        if ready_url:
+            status = next((s for s in all_statuses if s.get("url") == ready_url), first)
+            value = dict(status or {})
+            value["source"] = source
+        elif first:
+            value = dict(first)
+            value["source"] = source
+        else:
+            value = {
+                "url": "", "reachable": False, "ready": False, "state": "",
+                "message": "", "version": "", "osVersion": "", "iosIP": "",
+                "error": "未配置 WDA 地址，且没有可探测的目标", "checkedAt": None,
+                "source": source,
+            }
+        if not value.get("ready") and self.wda_launcher.last_error:
+            value["launchError"] = self.wda_launcher.last_error
+        with self.meta_lock:
+            self._wda_cache = {"key": key, "at": time.time(), "value": value}
+        return value
+
+    def _probe_appium(self):
+        now = time.time()
+        with self.meta_lock:
+            if now - self._appium_cache.get("at", 0.0) < 5.0 and self._appium_cache.get("value"):
+                return dict(self._appium_cache["value"])
+        result = {"url": APPIUM, "reachable": False, "ready": False, "version": "", "error": None}
+        try:
+            status, payload = appium_http("GET", APPIUM + "/status", timeout=2.0)
+            result["reachable"] = True
+            value = payload.get("value") if isinstance(payload, dict) else None
+            if status < 400 and isinstance(value, dict):
+                result["ready"] = bool(value.get("ready"))
+                result["version"] = str((value.get("build") or {}).get("version") or "")
+            else:
+                result["error"] = value_message(payload) or ("HTTP %s" % status)
+        except AppiumError as exc:
+            result["error"] = str(exc)
+        with self.meta_lock:
+            self._appium_cache = {"at": time.time(), "value": dict(result)}
+        return result
+
+    def describe(self, sid, width, height):
+        """Build the additive device / WDA / Appium section of /api/status."""
+        capabilities = self._session_capabilities(sid) if sid else {}
+        udid = (
+            capabilities.get("udid")
+            or capabilities.get("appium:udid")
+            or AUTOMATION.udid
+            or ""
+        )
+        record = self._device_record(udid)
+        records, device_error = self._device_records()
+        if record is None and udid:
+            record = find_device_record(udid, records)
+
+        if sid:
+            connection_type = classify_connection(capabilities, record)
+            if self.session_origin == "wireless_direct":
+                connection_type = "wifi"
+        else:
+            transport = (record or {}).get("transportType") or ""
+            connection_type = {"localNetwork": "wifi", "wired": "usb"}.get(transport, "unknown")
+
+        if capabilities.get("webDriverAgentUrl") or capabilities.get("appium:webDriverAgentUrl"):
+            wda_urls = [capabilities.get("webDriverAgentUrl") or capabilities.get("appium:webDriverAgentUrl")]
+            wda_source = "session"
+        elif sid:
+            wda_urls = ["http://127.0.0.1:8100"]
+            if connection_type == "wifi" or AUTOMATION.wireless_enabled:
+                configured = AUTOMATION.candidate_wda_urls(record)
+                wda_urls.extend(u for u in configured if u not in wda_urls)
+            wda_source = "appium_local"
+        else:
+            wda_urls = AUTOMATION.candidate_wda_urls(None if AUTOMATION.wda_host else record)
+            wda_source = "configured"
+        wda = self._probe_wda(record, wda_urls, wda_source)
+        appium = self._probe_appium()
+        appium.update({
+            "sessionActive": bool(sid),
+            "sessionStatus": "active" if sid else "none",
+            "sessionId": sid,
+            "sessionOrigin": self.session_origin,
+        })
+
+        os_version = (
+            (record or {}).get("osVersion")
+            or capabilities.get("platformVersion")
+            or capabilities.get("appium:platformVersion")
+            or AUTOMATION.platform_version
+            or None
+        )
+        device = {
+            "width": int(width or 0),
+            "height": int(height or 0),
+            "udid": udid or None,
+            "name": (record or {}).get("name") or capabilities.get("deviceName") or None,
+            "model": (record or {}).get("model") or capabilities.get("modelName") or None,
+            "modelName": (record or {}).get("model") or capabilities.get("modelName") or None,
+            "productType": (record or {}).get("productType") or capabilities.get("productType") or None,
+            "osVersion": str(os_version) if os_version is not None else None,
+            "iosVersion": str(os_version) if os_version is not None else None,
+            "connectionType": connection_type,
+            "transport": (record or {}).get("transportType") or None,
+            "wireless": connection_type == "wifi",
+            "wdaUrl": wda.get("url") or None,
+            "deviceError": device_error,
+        }
+        return {
+            "device": device,
+            "wda": wda,
+            "appium": appium,
+            "config": AUTOMATION.describe(),
+        }
 
     def rect(self):
         value = self.session_call("/window/rect", timeout=6.0)
@@ -477,6 +910,8 @@ class Hub:
 
 
 HUB = Hub()
+MJPEG_PORT = int(os.environ.get("IOS_MJPEG_PORT", "9100"))
+VIDEO = mjpeg.Relay(lambda: mjpeg.open_camera(AUTOMATION.udid, MJPEG_PORT))
 
 
 def _num(value, default=None):
@@ -1329,16 +1764,25 @@ class RunManager:
 
 
 def keepalive():
+    first = True
     while True:
-        time.sleep(60)
+        time.sleep(8 if first else 60)
+        first = False
         try:
             HUB.session_call("/window/rect", timeout=10.0)
         except Exception as exc:
             log("keepalive 失败：%s" % exc)
 
 
+def connect_session_async():
+    try:
+        HUB.get(force=True)
+    except Exception as exc:
+        log("后台建立自动化会话失败：%s" % exc)
+
+
 class Handler(BaseHTTPRequestHandler):
-    server_version = "IOStestLAN/0.2"
+    server_version = "IOStestLAN/0.3"
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
@@ -1461,6 +1905,12 @@ class Handler(BaseHTTPRequestHandler):
         if not self._guard(query):
             return
 
+        if path == "/api/stream.mjpeg":
+            if not AUTOMATION.can_create_wireless:
+                return self._send_json({"ok": False, "code": "stream_unconfigured",
+                                        "error": "请配置 Wi-Fi 或 auto 模式和目标 UDID"}, 503)
+            return mjpeg.serve(self, VIDEO)
+
         if path == "/api/tasks":
             return self._send_json({"ok": True, "tasks": STORE.list_tasks()})
 
@@ -1471,29 +1921,35 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json({"ok": True, "run": RUN.status()})
 
         if path == "/api/status":
+            sid = None
+            status_error = None
             try:
-                sid = HUB.get()
-                w, h = HUB.size or (0, 0)
-                return self._send_json(
-                    {
-                        "ok": True,
-                        "session": sid[:8] + "…",
-                        "device": {"width": w, "height": h},
-                        "recording": RECORDING.summary(),
-                        "run": RUN.brief(),
-                    }
-                )
+                sid = HUB.get(allow_create=False)
             except AppiumError as exc:
-                return self._send_json(
-                    {
-                        "ok": False,
-                        "error": str(exc),
-                        "code": exc.code,
-                        "recording": RECORDING.summary(),
-                        "run": RUN.brief(),
-                    },
-                    exc.status,
-                )
+                status_error = exc
+            w, h = (HUB.size or (0, 0)) if sid else (0, 0)
+            metadata = HUB.describe(sid, w, h)
+            payload = {
+                "ok": status_error is None,
+                "session": (sid[:8] + "…") if sid else None,
+                "device": metadata["device"],
+                "udid": metadata["device"].get("udid"),
+                "connectionType": metadata["device"].get("connectionType"),
+                "wda": metadata["wda"],
+                "appium": metadata["appium"],
+                "automation": metadata["config"],
+                "stream": VIDEO.status(),
+                "recording": RECORDING.summary(),
+                "run": RUN.brief(),
+            }
+            if status_error is not None:
+                payload["error"] = str(status_error)
+                payload["code"] = status_error.code
+                if ((metadata["wda"].get("ready") or AUTOMATION.auto_start_wda) and AUTOMATION.can_create_wireless
+                        and time.time() - HUB.last_auto_attempt >= 10):
+                    HUB.last_auto_attempt = time.time()
+                    threading.Thread(target=connect_session_async, daemon=True).start()
+            return self._send_json(payload, status_error.status if status_error else 200)
 
         if path == "/api/source":
             try:
@@ -1873,6 +2329,14 @@ def main():
         pass
     threading.Thread(target=keepalive, daemon=True).start()
     log("IOStest LAN 控制台已启动，监听 %s:%s，%d 个网页任务" % (BIND, PORT, len(STORE.tasks)))
+    cfg = AUTOMATION.describe()
+    log(
+        "自动化配置：mode=%s udid=%s wda=%s autoStartWDA=%s appium=%s"
+        % (cfg["mode"], cfg["targetUdid"] or "-", cfg["wdaUrl"] or "-",
+           cfg["autoStartWDA"], cfg["appiumUrl"])
+    )
+    for warning in cfg.get("errors") or []:
+        log("配置提示：%s" % warning)
     log("Windows 浏览器打开：%s" % url)
     print("=" * 68, flush=True)
     print("Windows 浏览器打开：%s" % url, flush=True)

@@ -1,5 +1,17 @@
 import Foundation
 
+enum AutomationConnectionMode: String, Codable, CaseIterable {
+    case usb
+    case wifi
+
+    var displayName: String {
+        switch self {
+        case .usb: return "USB（Mac 数据线）"
+        case .wifi: return "Wi-Fi（运行中的 WDA）"
+        }
+    }
+}
+
 // MARK: - 应用配置
 final class AppConfig: ObservableObject, Codable {
     static let shared = AppConfig.load()
@@ -42,6 +54,12 @@ final class AppConfig: ObservableObject, Codable {
     @Published var signingIdentity: String = "Apple Development"
     @Published var wdaBundleID: String = ""
 
+    // 自动化连接方式（USB 为默认，保持原行为；Wi-Fi 通过 webDriverAgentUrl 连接）
+    @Published var automationConnectionMode: AutomationConnectionMode = .usb
+    @Published var wirelessDeviceUDID: String = ""
+    @Published var wdaHost: String = ""
+    @Published var wdaPort: Int = 8100
+
     enum CodingKeys: String, CodingKey {
         case defaultScreenWidth, defaultScreenHeight
         case screenshotRefreshInterval, devicePollInterval
@@ -52,6 +70,7 @@ final class AppConfig: ObservableObject, Codable {
         case recordingAutoDelay, recordingMinDelay, recordingMaxDelay
         case xcodeProjectPath, testTargetName, derivedDataPath
         case developerTeamID, signingIdentity, wdaBundleID
+        case automationConnectionMode, wirelessDeviceUDID, wdaHost, wdaPort
     }
 
     init() {}
@@ -80,6 +99,10 @@ final class AppConfig: ObservableObject, Codable {
         developerTeamID = try container.decodeIfPresent(String.self, forKey: .developerTeamID) ?? ""
         signingIdentity = try container.decodeIfPresent(String.self, forKey: .signingIdentity) ?? "Apple Development"
         wdaBundleID = try container.decodeIfPresent(String.self, forKey: .wdaBundleID) ?? ""
+        automationConnectionMode = try container.decodeIfPresent(AutomationConnectionMode.self, forKey: .automationConnectionMode) ?? .usb
+        wirelessDeviceUDID = try container.decodeIfPresent(String.self, forKey: .wirelessDeviceUDID) ?? ""
+        wdaHost = try container.decodeIfPresent(String.self, forKey: .wdaHost) ?? ""
+        wdaPort = try container.decodeIfPresent(Int.self, forKey: .wdaPort) ?? 8100
     }
 
     func encode(to encoder: Encoder) throws {
@@ -106,6 +129,10 @@ final class AppConfig: ObservableObject, Codable {
         try container.encode(developerTeamID, forKey: .developerTeamID)
         try container.encode(signingIdentity, forKey: .signingIdentity)
         try container.encode(wdaBundleID, forKey: .wdaBundleID)
+        try container.encode(automationConnectionMode, forKey: .automationConnectionMode)
+        try container.encode(wirelessDeviceUDID, forKey: .wirelessDeviceUDID)
+        try container.encode(wdaHost, forKey: .wdaHost)
+        try container.encode(wdaPort, forKey: .wdaPort)
     }
 
     // MARK: - 持久化
