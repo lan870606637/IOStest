@@ -187,6 +187,40 @@ class WirelessProtocolTests(unittest.TestCase):
         self.assertEqual(status["iosIP"], "192.168.99.111")
 
 
+class InstalledRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = wireless.AutomationConfig()
+        self.cfg.udid = "U1"
+        self.cfg.installed_runner = "com.example.wda.xctrunner"
+        self.cfg.wda_host = "phone.coredevice.local"
+        self.launcher = wireless.WDALauncher(self.cfg)
+        self.record = dict(udid="U1", pairingState="paired", tunnelState="connected",
+                           tunnelIPAddress="fd00::1", localHostnames=[self.cfg.wda_host])
+
+    @patch("wireless.subprocess.run")
+    def test_reject_other_phone_or_untrusted_tunnel(self, run):
+        for override in (dict(udid="U2"), dict(pairingState="unpaired"),
+                         dict(tunnelState="unavailable"), dict(localHostnames=["other.local"])):
+            self.assertIsNone(self.launcher._launch_installed("U1", dict(self.record, **override)))
+        run.assert_not_called()
+
+    @patch("wireless.wda_status", return_value={"ready": True})
+    @patch("wireless.subprocess.run")
+    def test_probe_tunnel_keep_shared_hostname(self, run, probe):
+        url, state = self.launcher._launch_installed("U1", self.record)
+        self.assertEqual(url, "http://phone.coredevice.local:8100")
+        self.assertEqual(state["url"], url)
+        probe.assert_called_once_with("http://[fd00::1]:8100", timeout=1)
+        args = run.call_args[0][0]
+        self.assertEqual(args[args.index("--device") + 1], "U1")
+        self.assertEqual(args[-1], self.cfg.installed_runner)
+
+    @patch("wireless.subprocess.run", side_effect=OSError())
+    def test_missing_runner_falls_back(self, run):
+        self.assertIsNone(self.launcher._launch_installed("U1", self.record))
+        run.assert_called_once()
+
+
 class SharedSessionTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -203,6 +237,24 @@ class SharedSessionTests(unittest.TestCase):
                                APPIUM_LOG=root / "app", AUTO_APPIUM_LOG=root / "web")
         paths.start()
         self.addCleanup(paths.stop)
+
+    def test_tunnel_pending_does_not_start_xcodebuild(self):
+        self.config.installed_runner = "com.example.wda.xctrunner"
+        hub = server.Hub()
+        record = dict(udid="U1", pairingState="paired", tunnelState="disconnected")
+        with patch.object(server, "ensure_appium_running"), patch("server.subprocess.run") as activate, \
+             patch.object(hub, "_device_record", return_value=record), \
+             patch.object(hub.wda_launcher, "ensure_started") as launch:
+            with self.assertRaises(server.AppiumError) as error:
+                hub._create_wireless_session()
+            self.assertEqual(error.exception.code, "tunnel_pending")
+            activate.assert_called_once()
+            launch.assert_not_called()
+
+    def test_local_address_ignores_virtual_tunnel(self):
+        nwi = "utun4 : flags\n address : 198.18.0.1\n en1 : flags\n address : 192.168.1.57\n"
+        with patch("server.subprocess.check_output", return_value=nwi):
+            self.assertEqual(server.lan_ip(), "192.168.1.57")
 
     def test_concurrent_discovery_creates_only_once(self):
         hubs = [server.Hub(), server.Hub()]

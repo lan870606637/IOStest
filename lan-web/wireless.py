@@ -151,6 +151,8 @@ class AutomationConfig:
     """Target-device configuration for lan-web (env > ios_config.json > Mac App)."""
 
     def __init__(self):
+        self.installed_runner = ""
+        self.pairing_bypass = None
         self.mode = "auto"
         self.udid = ""
         self.wda_host = ""
@@ -190,8 +192,17 @@ class AutomationConfig:
             config.errors.append("未知连接模式 %r，已回退为 auto" % mode)
             mode = "auto"
         config.mode = mode
+        if mode != "usb" and not env.get("IOS_UDID"):
+            config.pairing_bypass = web.get("pairingProxyBypass")
         config.udid = str(_first(env.get("IOS_UDID"), web.get("udid"), web.get("deviceUDID"),
                                  app.get("wirelessDeviceUDID"), "") or "").strip()
+
+        runner = str(web.get("installedWdaRunner", "")).strip()
+        if runner and config.udid and config.udid == web.get("udid"):
+            if re.fullmatch(r"[A-Za-z0-9-]+(?:[.][A-Za-z0-9-]+)+[.]xctrunner", runner):
+                config.installed_runner = runner
+            else:
+                config.errors.append("忽略无效的 installedWdaRunner")
 
         host_source = str(_first(env.get("IOS_WDA_URL"), env.get("IOS_WDA_HOST"),
                                  web.get("wdaUrl"), web.get("wdaHost"), app.get("wdaHost"), "") or "").strip()
@@ -711,7 +722,47 @@ class WDALauncher:
         env["USE_PORT"] = str(self.config.wda_port)
         return command, env
 
-    def ensure_started(self, udid, candidates_fn):
+    def _launch_installed(self, udid, record):
+        """Launch the signed runner without maintaining an IDE test session."""
+        cfg = self.config
+        url = wda_base_url(cfg.wda_host, cfg.wda_port)
+        if (not cfg.installed_runner or udid != cfg.udid or not record
+                or record.get("udid") != udid or probe_url(url, record) == url):
+            return None
+        env = {"USE_PORT": str(cfg.wda_port),
+               "WDA_PRODUCT_BUNDLE_IDENTIFIER": cfg.installed_runner}
+        command = ["/usr/bin/xcrun", "devicectl", "device", "process", "launch",
+                   "--device", udid, "--timeout", "15",
+                   "--environment-variables", json.dumps(env), cfg.installed_runner]
+        try:
+            subprocess.run(command, timeout=20, check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            self.log("已安装的 WDA 启动失败，回退到 xcodebuild：%s" % type(exc).__name__)
+            return None
+        deadline = time.monotonic() + 15
+        refresh = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            if time.monotonic() >= refresh:
+                try:
+                    record = find_device_record(udid)
+                except RuntimeError:
+                    record = None
+                refresh = time.monotonic() + 4
+            endpoint = probe_url(url, record)
+            if endpoint == url:
+                time.sleep(0.5)
+                continue
+            status = wda_status(endpoint, timeout=1)
+            if status.get("ready"):
+                self.log("已通过 devicectl 启动 WDA，配对隧道验证成功")
+                self.last_error = None
+                return url, dict(status, url=url)
+            time.sleep(0.5)
+        self.log("已安装的 WDA 未就绪，回退到 xcodebuild")
+        return None
+
+    def ensure_started(self, udid, candidates_fn, record=None):
         """Return a ready WDA URL, launching WDA once if none is reachable."""
         with self.lock:
             if not self.config.auto_start_wda:
@@ -726,6 +777,9 @@ class WDALauncher:
                 deadline = min(self.started_at + self.config.launch_timeout, now + self.config.launch_timeout)
             else:
                 self._cleanup_stale_xcodebuild(udid)
+                direct = self._launch_installed(udid, record)
+                if direct:
+                    return direct
                 try:
                     command, env = self._command(udid)
                 except Exception as exc:
@@ -753,6 +807,15 @@ class WDALauncher:
                 process = self.process
                 if process is not None and process.poll() is not None:
                     tail = _tail(self.log_path, 20)
+                    if self.config.installed_runner and "exited with code 74" in tail:
+                        # Installation succeeded, but the XCTest IDE channel failed.
+                        try:
+                            fresh = find_device_record(udid)
+                        except RuntimeError:
+                            fresh = None
+                        direct = self._launch_installed(udid, fresh)
+                        if direct:
+                            return direct
                     self.last_error = "WDA 启动进程已退出（code %s）：%s" % (process.returncode, tail)
                     self.last_launch_failure = time.time()
                     self.log(self.last_error)

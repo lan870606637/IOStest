@@ -22,6 +22,7 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +35,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import mjpeg
+import proxy_bypass
 from wireless import (
     AutomationConfig,
     WDALauncher,
@@ -164,6 +166,15 @@ def load_token():
 
 
 def lan_ip():
+    # A VPN/TUN default route can return a synthetic address such as 198.18.0.1.
+    try:
+        nwi = subprocess.check_output(["/usr/sbin/scutil", "--nwi"], text=True, timeout=3)
+        ipv4 = nwi.split("IPv6 network interface information")[0]
+        match = re.search(r"(?m)^\s*en\d+\s*:[^\n]*\n\s*address\s*:\s*([0-9.]+)", ipv4)
+        if match:
+            return match.group(1)
+    except (OSError, subprocess.SubprocessError):
+        pass
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.connect(("8.8.8.8", 80))
@@ -446,6 +457,18 @@ class Hub:
             raise AppiumError(str(exc), "appium_down", 503)
 
         record = self._device_record(AUTOMATION.udid, force=True)
+        if (record and AUTOMATION.installed_runner and record.get("pairingState") == "paired"
+                and record.get("tunnelState") in ("disconnected", "connecting")):
+            # Discovery can precede tunnel creation after a network change.
+            try:
+                subprocess.run(["/usr/bin/xcrun", "devicectl", "device", "info", "lockState",
+                                "--device", AUTOMATION.udid, "--timeout", "6"], timeout=8,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            record = self._device_record(AUTOMATION.udid, force=True)
+            if not record or record.get("tunnelState") != "connected":
+                raise AppiumError("目标手机配对隧道尚未连接，稍后自动重试", "tunnel_pending", 503)
         urls = AUTOMATION.candidate_wda_urls(None if AUTOMATION.wda_host else record)
         if not urls:
             raise AppiumError(
@@ -461,7 +484,7 @@ class Hub:
                 AUTOMATION.udid,
                 lambda: AUTOMATION.candidate_wda_urls(
                     None if AUTOMATION.wda_host else self._device_record(AUTOMATION.udid, force=True)
-                ),
+                ), record=record,
             )
             if not url:
                 detail = launch_result or (
@@ -747,6 +770,8 @@ class Hub:
             "iosVersion": str(os_version) if os_version is not None else None,
             "connectionType": connection_type,
             "transport": (record or {}).get("transportType") or None,
+            "physicalConnectionType": classify_connection({}, record),
+            "tunnelState": (record or {}).get("tunnelState") or None,
             "wireless": connection_type == "wifi",
             "wdaUrl": wda.get("url") or None,
             "deviceError": device_error,
@@ -1764,14 +1789,18 @@ class RunManager:
 
 
 def keepalive():
-    first = True
+    delay = 8
+    failures = 0
     while True:
-        time.sleep(8 if first else 60)
-        first = False
+        time.sleep(delay)
         try:
             HUB.session_call("/window/rect", timeout=10.0)
+            failures = 0
+            delay = 60
         except Exception as exc:
-            log("keepalive 失败：%s" % exc)
+            failures += 1
+            delay = min(60, 15 * failures) if AUTOMATION.installed_runner else 60
+            log("keepalive 失败，%s 秒后重试：%s" % (delay, exc))
 
 
 def connect_session_async():
@@ -2327,6 +2356,8 @@ def main():
         URL_FILE.write_text(url + "\n", encoding="utf-8")
     except OSError:
         pass
+    if AUTOMATION.pairing_bypass and AUTOMATION.udid:
+        threading.Thread(target=proxy_bypass.maintain, args=(AUTOMATION, log), daemon=True).start()
     threading.Thread(target=keepalive, daemon=True).start()
     log("IOStest LAN 控制台已启动，监听 %s:%s，%d 个网页任务" % (BIND, PORT, len(STORE.tasks)))
     cfg = AUTOMATION.describe()
@@ -2337,7 +2368,7 @@ def main():
     )
     for warning in cfg.get("errors") or []:
         log("配置提示：%s" % warning)
-    log("Windows 浏览器打开：%s" % url)
+    log("局域网地址：%s，完整访问链接见 .url" % url.split("?")[0])
     print("=" * 68, flush=True)
     print("Windows 浏览器打开：%s" % url, flush=True)
     print("=" * 68, flush=True)

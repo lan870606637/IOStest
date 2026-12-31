@@ -15,6 +15,8 @@
 
 ## 开发改动
 
+断线提示、误报处理和验收步骤见 [Mac 无法连接 iPhone 时的网络提示](windows-iphone-network-alert.md)。
+
 1. 开始测试或恢复连接时请求状态。HTTP 200 且 `ok=true` 后，先比对 `device.udid` 与当前 Windows USB 投屏手机的 UDID。使用 USB 枚举值，不能仅比较机型或名称。无线测试核对 `device.connectionType=wifi`、`device.transport=localNetwork`、`wda.ready=true` 和 `appium.sessionActive=true`。任一不符时停用手机操作与合成画面，保留仪表和语音测试。
 2. 将录像用的 PNG 轮询改成一个后台长连接。带上原 X-Token，要求 HTTP 200 和 `Content-Type: multipart/x-mixed-replace; boundary=iosframe`。使用流式响应，避免等整个响应结束。首帧等待建议 12 秒，录像主线程不等待。首帧到达前显示未连接。
 3. 按 MIME 分界线 `--iosframe` 逐帧读取。每帧有 `Content-Type: image/jpeg`、`Content-Length: N` 和空行，随后精确读取 N 个 JPEG 字节，再读 CRLF。网络分块不等于帧边界。建议限制单帧 16 MB，丢弃损坏帧。可用现有的 JPEG 解码器，或支持自定义请求头的 MJPEG 解复用器。
@@ -29,7 +31,7 @@
 ```powershell
 $base = 'http://192.168.8.112:8088'
 $headers = @{ 'X-Token' = $env:ECSDK_IOS_TOKEN }
-$status = Invoke-RestMethod -Uri "$base/api/status" -Headers $headers -TimeoutSec 15
+$status = Invoke-RestMethod -Uri "$base/api/status" -Headers $headers -TimeoutSec 25
 $status.device
 $status.wda.ready
 $status.appium.sessionActive

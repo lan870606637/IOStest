@@ -252,3 +252,23 @@ lsof -nP -iTCP:8088 -sTCP:LISTEN
 ```
 
 日志在 `lan-web/.server.log`；链接和令牌在 `lan-web/.url`。
+
+### macOS 代理、换网与 WDA 恢复
+
+在本机的 `ios_config.json` 中可增加以下字段。填入目标手机已安装、签名有效的 WDA Runner 的完整 bundle ID，并保留该机的 `udid` 和 `wdaHost`（如 `iphone15.coredevice.local`）。修改配置后重启 lan-web。
+
+```json
+{
+  "installedWdaRunner": "com.example.wda.xctrunner",
+  "pairingProxyBypass": {
+    "port": 7890,
+    "services": ["Ethernet", "Wi-Fi"]
+  }
+}
+```
+
+- WDA 不可用时，lan-web 优先通过 devicectl 在指定 UDID 上启动已安装的 Runner。通过当前隧道 IP 探测，向 Appium 传递稳定的 CoreDevice 名称。直接启动失败时仍可使用 xcodebuild。若 XCTest 握手报 code 74，程序会重新查询设备，再尝试直接启动。
+- 自动化方式见 `device.connectionType`。判断实际无线连接要同时检查 `device.transport=localNetwork`、`device.physicalConnectionType=wifi` 和 `device.tunnelState=connected`。使用 USB 隧道时物理连接显示 usb。无订阅时无需检查 stream.live。
+- lan-web 直接访问 WDA 和 Appium。macOS 的配对服务还会读取系统代理。启用上述可选配置后，每轮间隔 15 秒，通过已配对目标的 Bonjour 名称和本地 IPv6 邻居表更新地址。仅接受能匹配到单一邻居的链路本地或唯一本地 IPv6。无需在配置中填写固定 IP。
+- 仅对配置中使用 127.0.0.1 和指定端口的已开启 HTTPS 代理同步例外。它们是 macOS 系统级设置，对该网络服务上的所有应用生效。程序不切换代理，保留原有例外，在 `.pairing-proxy.json` 中记录自行添加的地址。发现新地址时替换旧记录，连续四次未发现时移除程序记录的例外。代理关闭时不写入。USB 模式或设置了 IOS_UDID 环境变量时不启动此维护线程。
+- 换网后手机与 Mac 需要能相互访问，且局域网允许 Bonjour 和设备间通信。恢复期间可能暂时返回 503。确认状态、WDA 和 Appium 就绪后再继续操作，避免重复提交手势。
