@@ -1,0 +1,1683 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>IOStest · 局域网控制台</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0a0e13;
+    --panel: #111821;
+    --line: #223040;
+    --text: #e8eef6;
+    --muted: #8ea1b5;
+    --accent: #4f8cff;
+    --green: #33d17a;
+    --red: #ff6b6b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; min-height: 100%; }
+  body {
+    background: radial-gradient(1200px 800px at 70% -10%, #16233a 0%, var(--bg) 55%) fixed;
+    color: var(--text);
+    font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, "Microsoft YaHei", sans-serif;
+  }
+  .hidden { display: none !important; }
+  header {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 14px 22px; border-bottom: 1px solid var(--line);
+    background: rgba(10, 14, 19, .72); backdrop-filter: blur(10px);
+    position: sticky; top: 0; z-index: 10;
+  }
+  .brand { font-weight: 700; letter-spacing: .2px; white-space: nowrap; }
+  .brand .logo { color: var(--accent); }
+  .brand .sub { color: var(--muted); font-weight: 400; }
+  .headerRight { display: flex; align-items: center; gap: 10px; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px;
+    border-radius: 999px; border: 1px solid var(--line); font-size: 12px; white-space: nowrap;
+  }
+  .badge.rec { color: #ffb3b3; border-color: rgba(255, 107, 107, .45); background: rgba(255, 107, 107, .1); }
+  .badge.run { color: #bcd4ff; border-color: rgba(79, 140, 255, .45); background: rgba(79, 140, 255, .1); }
+  .pill {
+    display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px;
+    border-radius: 999px; border: 1px solid var(--line); font-size: 12px;
+    color: var(--muted); white-space: nowrap;
+  }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .pill.online { color: var(--green); border-color: rgba(51, 209, 122, .35); background: rgba(51, 209, 122, .08); }
+  .pill.online .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .pill.offline { color: var(--red); border-color: rgba(255, 107, 107, .35); background: rgba(255, 107, 107, .08); }
+  .pill.offline .dot { background: var(--red); }
+  main {
+    display: grid; grid-template-columns: minmax(0, 1fr) 440px; gap: 22px;
+    padding: 22px; max-width: 1440px; margin: 0 auto; align-items: start;
+  }
+  .stageWrap { display: flex; flex-direction: column; align-items: center; gap: 10px; min-width: 0; }
+  .stage { position: relative; display: flex; justify-content: center; align-items: center; width: 100%; min-height: 62vh; }
+  #screen {
+    display: block; max-height: calc(100vh - 170px); max-width: 100%;
+    border-radius: 18px; border: 1px solid #2a3a4d;
+    box-shadow: 0 20px 60px rgba(0, 0, 0, .55), 0 0 0 6px #0d131a;
+    cursor: crosshair; touch-action: none; user-select: none; -webkit-user-drag: none;
+    visibility: hidden;
+  }
+  .stage.recActive #screen { box-shadow: 0 0 0 2px rgba(255, 90, 90, .65), 0 20px 60px rgba(0, 0, 0, .55); }
+  .stage.runActive #screen { box-shadow: 0 0 0 2px rgba(79, 140, 255, .7), 0 20px 60px rgba(0, 0, 0, .55); }
+  .empty {
+    position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); border: 1px dashed var(--line); border-radius: 18px;
+    background: rgba(17, 24, 33, .35); text-align: center; padding: 20px;
+  }
+  .empty.small { position: static; border: 0; background: transparent; padding: 18px 6px; font-size: 12px; }
+  .hint { color: var(--muted); font-size: 12px; min-height: 18px; text-align: center; }
+  .stageOverlay {
+    position: absolute; top: 12px; left: 50%; transform: translateX(-50%);
+    padding: 5px 12px; border-radius: 999px; font-size: 12px; z-index: 3;
+    pointer-events: none; white-space: nowrap;
+  }
+  .stageOverlay.rec { background: rgba(255, 80, 80, .16); border: 1px solid rgba(255, 107, 107, .5); color: #ffb3b3; }
+  .stageOverlay.run { background: rgba(79, 140, 255, .16); border: 1px solid rgba(79, 140, 255, .5); color: #bcd4ff; }
+  .side {
+    display: flex; flex-direction: column; gap: 12px; min-width: 0;
+    max-height: calc(100vh - 96px); overflow-y: auto; padding-right: 2px;
+  }
+  .tabs { display: flex; gap: 6px; position: sticky; top: 0; z-index: 5; padding: 2px 0; background: var(--bg); }
+  .tab {
+    flex: 1; padding: 8px 10px; background: transparent; color: var(--muted);
+    border: 1px solid var(--line); border-radius: 9px; font: inherit; font-size: 13px; cursor: pointer;
+  }
+  .tab.active { background: #1b2a3f; border-color: #345a8c; color: #fff; }
+  .tabPane { display: flex; flex-direction: column; gap: 12px; }
+  .card {
+    background: linear-gradient(180deg, rgba(23, 32, 44, .9), rgba(15, 21, 29, .9));
+    border: 1px solid var(--line); border-radius: 14px; padding: 14px;
+  }
+  .cardTitle {
+    font-size: 11px; letter-spacing: .12em; text-transform: uppercase;
+    color: var(--muted); margin-bottom: 10px;
+  }
+  .kv { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; font-size: 13px; }
+  .kv span { color: var(--muted); }
+  .kv b { font-weight: 600; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button {
+    appearance: none; border: 1px solid var(--line); background: #182333; color: var(--text);
+    padding: 9px 10px; border-radius: 9px; font: inherit; font-size: 13px; cursor: pointer;
+    transition: .15s;
+  }
+  button:hover { border-color: #3b5472; background: #1d2a3c; }
+  button:active { transform: translateY(1px); }
+  button:disabled { opacity: .45; cursor: not-allowed; transform: none; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary:hover { background: #3f7bf0; }
+  button.ghost { background: transparent; }
+  button.danger { color: #ff9b9b; border-color: rgba(255, 107, 107, .28); }
+  button.danger:hover { background: rgba(255, 107, 107, .08); border-color: rgba(255, 107, 107, .5); }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  .row input, .row select { flex: 1; min-width: 0; }
+  .row button { flex: 0 0 auto; }
+  .actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .actions .wide { grid-column: 1 / -1; }
+  input, select {
+    background: #0b1118; border: 1px solid var(--line); color: var(--text);
+    padding: 8px 10px; border-radius: 9px; font: inherit; font-size: 13px;
+  }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  input:disabled, select:disabled { opacity: .5; }
+  .taskRow { display: flex; gap: 8px; align-items: center; }
+  .taskRow select { flex: 1; min-width: 0; }
+  .taskRow button { width: 38px; flex: 0 0 auto; font-size: 17px; line-height: 1; }
+  .metaGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+  .metaGrid label { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+  .metaGrid label:first-child { grid-column: 1 / -1; }
+  .metaGrid input { width: 100%; }
+  .row.identity { flex: 1; min-width: 0; }
+  .note { color: var(--muted); font-size: 12px; margin: 0 0 10px; }
+  .small { font-size: 11px; }
+  .muted { color: var(--muted); }
+  .toast {
+    position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px);
+    padding: 9px 16px; border-radius: 999px; background: #1b2738; border: 1px solid var(--line);
+    color: var(--text); font-size: 13px; opacity: 0; pointer-events: none;
+    transition: .2s; z-index: 50; white-space: nowrap; max-width: 90vw; overflow: hidden; text-overflow: ellipsis;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+  .toast.bad { border-color: rgba(255, 107, 107, .5); color: #ffd7d7; background: #2a1618; }
+  .mask {
+    position: fixed; inset: 0; background: rgba(4, 7, 10, .78);
+    backdrop-filter: blur(6px); display: flex; align-items: center; justify-content: center; z-index: 60;
+  }
+  .modal { width: min(420px, 90vw); background: #111821; border: 1px solid var(--line); border-radius: 16px; padding: 22px; }
+  .modal h3 { margin: 0 0 8px; }
+  .modal p { color: var(--muted); font-size: 13px; margin: 0 0 6px; }
+  .modal code { color: var(--text); background: #0b1118; padding: 1px 5px; border-radius: 4px; }
+  #tokenMask .modal input { width: 100%; margin: 10px 0; }
+  #tokenMask .modal button { width: 100%; }
+  .ripple {
+    position: absolute; width: 38px; height: 38px; margin: -19px 0 0 -19px;
+    border-radius: 50%; border: 2px solid rgba(79, 140, 255, .95);
+    background: rgba(79, 140, 255, .18); pointer-events: none;
+    animation: rip .5s ease-out forwards;
+  }
+  @keyframes rip {
+    from { transform: scale(.35); opacity: 1; }
+    to { transform: scale(1.35); opacity: 0; }
+  }
+  .recDot {
+    width: 8px; height: 8px; border-radius: 50%; background: #ff5b5b;
+    animation: pulse 1s ease-in-out infinite; flex: 0 0 auto;
+  }
+  @keyframes pulse { 50% { opacity: .25; } }
+  .recBanner {
+    display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 8px 10px;
+    border: 1px solid rgba(255, 107, 107, .35); background: rgba(255, 107, 107, .08);
+    border-radius: 10px; color: #ffb3b3; font-size: 12px;
+  }
+  .recBanner button { margin-left: auto; }
+  .runPanel {
+    margin-top: 10px; padding: 10px; border: 1px solid #2a4a75;
+    background: rgba(79, 140, 255, .06); border-radius: 10px;
+  }
+  .runTop { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; margin-bottom: 6px; }
+  .runTop span:first-child { color: #bcd4ff; font-weight: 600; }
+  .bar { height: 6px; background: #0b1118; border-radius: 999px; overflow: hidden; margin: 8px 0; }
+  .bar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #4f8cff, #7c5cff); transition: width .3s; }
+  .runPanel button { margin-top: 8px; }
+  .eventList { max-height: 300px; overflow-y: auto; margin: 0 -4px; }
+  .evt {
+    display: flex; align-items: center; gap: 6px; padding: 6px 4px;
+    border-bottom: 1px solid #1a2533; font-size: 12px;
+  }
+  .evt:last-child { border-bottom: 0; }
+  .evtIdx { width: 18px; text-align: right; color: var(--muted); flex: 0 0 auto; }
+  .evtType {
+    padding: 1px 6px; border-radius: 999px; background: #1a2a3f;
+    color: #9ec1ff; font-size: 10px; white-space: nowrap; flex: 0 0 auto;
+  }
+  .evtType.swipe { background: #2a2340; color: #c4b5fd; }
+  .evtType.long_press { background: #3a2c16; color: #f5c06b; }
+  .evtType.home_button, .evtType.volume_up, .evtType.volume_down, .evtType.lock_screen { background: #16352a; color: #7ee2b8; }
+  .evtDesc { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .evtDelay { display: flex; align-items: center; gap: 2px; color: var(--muted); flex: 0 0 auto; }
+  .delayInput { width: 48px; padding: 2px 4px; font-size: 11px; text-align: right; }
+  .evtBtns { display: flex; gap: 2px; flex: 0 0 auto; }
+  .mini { padding: 2px 6px; font-size: 11px; border-radius: 6px; background: transparent; line-height: 1.3; }
+  .evt.ok { border-left: 3px solid var(--green); }
+  .evt.fail { border-left: 3px solid var(--red); }
+  .evt.skip { border-left: 3px solid #f5c06b; }
+  .evt.unsupported .evtType { background: #2a2f38; color: #9aa4b2; }
+  .evt.unsupported .evtDesc { color: #7b8797; }
+  .evt.unsupported .evtDelay { opacity: .55; }
+  .eventList.locked .evtBtns, .eventList.locked .evtEnabled, .eventList.locked .delayInput { pointer-events: none; opacity: .45; }
+  .log {
+    max-height: 200px; overflow: auto; background: #070b10; border: 1px solid #1a2533;
+    border-radius: 8px; padding: 8px; font: 11px/1.5 ui-monospace, Menlo, Consolas, monospace;
+    color: #a9bdd3; white-space: pre-wrap; word-break: break-all; margin: 0;
+  }
+  .rowTitle { display: flex; align-items: center; gap: 8px; }
+  .rowTitle .addBtn { margin-left: auto; }
+  .modal.eventModal { width: min(560px, 94vw); max-height: 90vh; overflow-y: auto; }
+  #inspectorMask { z-index: 70; }
+  .modalHead { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .modalHead h3 { margin: 0; }
+  .formGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .formGrid > label:not(.checkRow) { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+  .formGrid > label.wide { grid-column: 1 / -1; }
+  .formGrid input, .formGrid select { width: 100%; }
+  .checkRow { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 12px; color: var(--text); }
+  .checkRow input { width: auto; }
+  #locatorFields > label:not(.checkRow) { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+  #locatorFields > label:not(.checkRow) input { width: 100%; }
+  .section { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
+  .sectionTitle { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .1em; }
+  .section > label:not(.checkRow) { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: var(--muted); }
+  .section .row select { flex: 1; min-width: 0; }
+  .hintSmall { font-size: 11px; color: var(--muted); line-height: 1.45; }
+  .modalActions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .inspectorModal { width: min(680px, 94vw); max-height: 88vh; display: flex; flex-direction: column; }
+  .nodeList { max-height: 50vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 8px; }
+  .nodeItem { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; border: 0; border-bottom: 1px solid #1a2533; border-radius: 0; background: transparent; padding: 6px 8px; font-size: 12px; }
+  .nodeItem:hover { background: #162233; }
+  .nodeType { color: #8ea1b5; font-size: 10px; white-space: nowrap; min-width: 90px; }
+  .nodeText { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nodeRect { color: #7b8797; font-size: 10px; white-space: nowrap; }
+  a.mini { display: inline-block; text-decoration: none; padding: 4px 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--text); background: #182333; font-size: 11px; }
+  a.mini:hover { border-color: #3b5472; }
+  @media (max-width: 1000px) {
+    main { grid-template-columns: 1fr; padding: 14px; gap: 14px; }
+    .side { max-height: none; }
+    #screen { max-height: 60vh; }
+    .stage { min-height: 48vh; }
+  }
+  @media (max-width: 520px) {
+    header { padding: 12px 14px; }
+    .brand .sub { display: none; }
+    .headerRight .badge { display: none; }
+    .headerRight .badge:not(.hidden) { display: inline-flex; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">◉</span> IOStest <span class="sub">局域网控制台</span></div>
+  <div class="headerRight">
+    <span id="recBadge" class="badge rec hidden"><span class="recDot"></span>录制中</span>
+    <span id="runBadge" class="badge run hidden">▶ 执行中</span>
+    <div id="status" class="pill offline"><span class="dot"></span><span id="statusText">连接中…</span></div>
+  </div>
+</header>
+
+<main>
+  <section class="stageWrap">
+    <div id="stage" class="stage">
+      <img id="screen" alt="iPhone 屏幕" draggable="false">
+      <div id="empty" class="empty">正在连接 Mac 端…</div>
+      <div id="stageOverlay" class="stageOverlay hidden"></div>
+    </div>
+    <div id="hint" class="hint">在画面上单击 = 点击 · 按住拖动 = 滑动 · 长按 = 长按</div>
+  </section>
+
+  <aside class="side">
+    <div class="tabs">
+      <button class="tab active" data-tab="control">控制</button>
+      <button class="tab" data-tab="tasks">任务</button>
+    </div>
+
+    <section id="tabControl" class="tabPane">
+      <div class="card">
+        <div class="cardTitle">设备</div>
+        <div class="kv"><span>会话</span><b id="session">—</b></div>
+        <div class="kv"><span>分辨率</span><b id="size">—</b></div>
+        <div class="kv"><span>画面延迟</span><b id="latency">—</b></div>
+      </div>
+
+      <div class="card">
+        <div class="cardTitle">操作</div>
+        <div class="grid">
+          <button data-btn="home">Home</button>
+          <button data-btn="lock">锁屏</button>
+          <button data-btn="volumeUp">音量 +</button>
+          <button data-btn="volumeDown">音量 −</button>
+        </div>
+        <div class="row">
+          <input id="text" placeholder="先点手机输入框再输入" maxlength="200" autocomplete="off">
+          <button id="send" class="primary">发送</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="cardTitle">说明</div>
+        <p class="note">画面是 Mac 上所连 iPhone 的实时截图（约 1 帧/秒）。Mac 端程序需保持打开；Mac 端正在执行任务时不要在网页上操作，避免命令交叉。</p>
+        <button id="refresh" class="ghost">立即刷新</button>
+      </div>
+    </section>
+
+    <section id="tabTasks" class="tabPane hidden">
+      <div class="card">
+        <div class="cardTitle">任务</div>
+        <div class="taskRow">
+          <select id="taskSelect"></select>
+          <button id="newTask" title="新建任务">＋</button>
+        </div>
+        <div class="metaGrid">
+          <label>任务名称<input id="taskName" placeholder="任务名称" autocomplete="off"></label>
+          <label>分组<input id="taskGroup" placeholder="默认分组" autocomplete="off"></label>
+          <label>循环轮数<input id="taskLoop" type="number" min="1" max="9999" value="1"></label>
+        </div>
+        <div class="actions">
+          <button id="startRec" class="primary">开始录制</button>
+          <button id="startRun" class="primary">执行</button>
+          <button id="saveTask">保存任务</button>
+          <button id="deleteTask" class="danger">删除</button>
+          <button id="importMac" class="wide ghost">导入 Mac 端任务</button>
+        </div>
+        <div id="recBanner" class="recBanner hidden">
+          <span class="recDot"></span>
+          <span>录制中 · <b id="recCount">0</b> 步 · <span id="recTime">00:00</span></span>
+          <button id="stopRec" class="mini danger">停止</button>
+        </div>
+        <div id="runPanel" class="runPanel hidden">
+          <div class="runTop"><span id="runState">执行中</span><span id="runSummary" class="muted"></span></div>
+          <div class="bar"><i id="runBar"></i></div>
+          <div id="runInfo" class="small muted"></div>
+          <a id="lastShot" class="mini hidden" target="_blank" rel="noreferrer">查看最近截图</a>
+          <button id="stopRun" class="mini danger">停止执行</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="cardTitle rowTitle">步骤 <span id="eventCount" class="muted small"></span>
+          <button id="addEvent" class="mini addBtn">＋ 添加步骤</button>
+        </div>
+        <div id="eventList" class="eventList">
+          <div class="empty small">还没有步骤。点“开始录制”，然后在手机上操作。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="cardTitle">执行日志</div>
+        <pre id="runLog" class="log">（还没有执行记录）</pre>
+      </div>
+    </section>
+  </aside>
+</main>
+
+<div id="toast" class="toast"></div>
+
+<div id="tokenMask" class="mask hidden">
+  <div class="modal">
+    <h3>需要访问令牌</h3>
+    <p>请使用服务器启动时打印的完整链接打开，或直接粘贴 <code>t=</code> 后面的令牌。</p>
+    <input id="tokenInput" placeholder="访问令牌" autocomplete="off">
+    <button id="tokenGo" class="primary">进入</button>
+  </div>
+</div>
+
+<div id="eventMask" class="mask hidden">
+  <div class="modal eventModal">
+    <div class="modalHead">
+      <h3 id="eventTitle">添加步骤</h3>
+      <button id="eventClose" class="mini" title="关闭">✕</button>
+    </div>
+    <div class="formGrid">
+      <label class="wide">类型
+        <select id="eventType">
+          <option value="click">单击</option>
+          <option value="double_click">双击</option>
+          <option value="long_press">长按</option>
+          <option value="swipe">滑动</option>
+          <option value="screenshot">截图</option>
+          <option value="wait">等待</option>
+          <option value="home_button">Home 键</option>
+          <option value="volume_up">音量 +</option>
+          <option value="volume_down">音量 −</option>
+          <option value="lock_screen">锁屏</option>
+          <option value="launch_app">启动 App</option>
+          <option value="kill_app">终止 App</option>
+        </select>
+      </label>
+      <label class="wide">备注<input id="eventRemark" placeholder="可留空" autocomplete="off"></label>
+      <label>等待(秒)<input id="eventDelay" type="number" min="0" max="60" step="0.1" value="1"></label>
+      <label class="checkRow"><input id="eventEnabled" type="checkbox" checked> 启用</label>
+    </div>
+
+    <div id="coordSection" class="section">
+      <div class="sectionTitle">坐标 / 回退坐标</div>
+      <div class="formGrid">
+        <label>X（point）<input id="evX" type="number" step="1"></label>
+        <label>Y（point）<input id="evY" type="number" step="1"></label>
+        <label id="pressWrap">长按时长(秒)<input id="evPress" type="number" min="0.1" step="0.1" value="1"></label>
+      </div>
+      <div class="hintSmall" id="coordHint">录制会自动填坐标；也可以从控件树选择后自动回填。</div>
+    </div>
+
+    <div id="locatorSection" class="section">
+      <label class="checkRow"><input id="useLocator" type="checkbox"> 使用控件定位（优先于坐标）</label>
+      <div id="locatorFields">
+        <div class="row">
+          <select id="locStrategy">
+            <option value="accessibility_id">accessibility id</option>
+            <option value="label">文字 (label)</option>
+            <option value="predicate">Predicate</option>
+            <option value="class_chain">Class Chain</option>
+            <option value="xpath">XPath</option>
+          </select>
+          <button id="pickNode" class="ghost">从控件树选择</button>
+        </div>
+        <label>匹配值<input id="locValue" placeholder="控件名 / label / predicate" autocomplete="off"></label>
+        <div class="formGrid">
+          <label>超时(秒)<input id="locTimeout" type="number" min="0.2" max="120" step="0.5" value="5"></label>
+          <label>匹配序号(0=第一个)<input id="locIndex" type="number" min="0" step="1" value="0"></label>
+        </div>
+        <label class="checkRow"><input id="locatorFallback" type="checkbox" checked> 找不到控件时回退到上面的 X/Y</label>
+        <div class="hintSmall">超时是查找控件的最大等待时间：找到就立即执行，不会固定等这么久。勾选回退时，超时未找到会点上面的 X/Y；不勾选则这一步失败，不会乱点。</div>
+      </div>
+    </div>
+
+    <div id="swipeSection" class="section">
+      <div class="sectionTitle">滑动</div>
+      <div class="formGrid">
+        <label>起点 X<input id="swStartX" type="number" step="1"></label>
+        <label>起点 Y<input id="swStartY" type="number" step="1"></label>
+        <label>终点 X<input id="swEndX" type="number" step="1"></label>
+        <label>终点 Y<input id="swEndY" type="number" step="1"></label>
+        <label>时长(秒)<input id="swDuration" type="number" min="0.1" step="0.1" value="0.5"></label>
+      </div>
+    </div>
+
+    <div id="screenshotSection" class="section">
+      <div class="sectionTitle">截图</div>
+      <p class="hintSmall">执行到这一步会把当前屏幕保存到 Mac 的 lan-web/screenshots/；执行日志和进度区会出现「查看最近截图」。</p>
+    </div>
+
+    <div id="waitSection" class="section">
+      <div class="sectionTitle">等待</div>
+      <label>等待时长(秒)<input id="evWait" type="number" min="0.1" max="3600" step="0.5" value="1"></label>
+    </div>
+
+    <div id="appSection" class="section">
+      <div class="sectionTitle">App</div>
+      <label>Bundle ID<input id="evBundle" placeholder="com.example.app" autocomplete="off"></label>
+    </div>
+
+    <div class="modalActions">
+      <button id="eventCancel" class="ghost">取消</button>
+      <button id="eventSaveBtn" class="primary">保存步骤</button>
+    </div>
+  </div>
+</div>
+
+<div id="inspectorMask" class="mask hidden">
+  <div class="modal inspectorModal">
+    <div class="modalHead">
+      <h3>从当前页面选择控件</h3>
+      <button id="inspectorClose" class="mini" title="关闭">✕</button>
+    </div>
+    <div class="row">
+      <input id="inspectorSearch" placeholder="搜索 label / name / type" autocomplete="off">
+      <button id="inspectorReload" class="ghost">刷新</button>
+    </div>
+    <div id="inspectorStatus" class="hintSmall">正在读取控件树…</div>
+    <div id="inspectorList" class="nodeList"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var params = new URLSearchParams(location.search);
+  var TOKEN = (params.get('t') || sessionStorage.getItem('iostest.token') || '').trim();
+  if (TOKEN) sessionStorage.setItem('iostest.token', TOKEN);
+
+  var img = $('screen');
+  var stage = $('stage');
+  var empty = $('empty');
+  var hint = $('hint');
+  var pill = $('status');
+  var statusText = $('statusText');
+  var eventList = $('eventList');
+  var runLog = $('runLog');
+  var tabControl = $('tabControl');
+  var tabTasks = $('tabTasks');
+  var taskSelect = $('taskSelect');
+  var taskName = $('taskName');
+  var taskGroup = $('taskGroup');
+  var taskLoop = $('taskLoop');
+
+  var TYPE_LABELS = {
+    click: '单击', double_click: '双击', long_press: '长按', swipe: '滑动', wait: '等待',
+    image_recognition_click: '图像识别点击', ocr_text_click: 'OCR文字点击',
+    popup_button: '弹窗按钮', screenshot: '截图', compare_screenshot: '对比截图',
+    kill_app: '终止应用', launch_app: '启动应用', custom: '自定义命令',
+    assert: '断言', event_group: '事件组', home_button: 'Home键',
+    volume_up: '音量+', volume_down: '音量-', lock_screen: '锁屏', shake: '摇晃'
+  };
+  var SUPPORTED = {
+    click: 1, double_click: 1, long_press: 1, swipe: 1,
+    home_button: 1, volume_up: 1, volume_down: 1, lock_screen: 1,
+    wait: 1, screenshot: 1, launch_app: 1, kill_app: 1
+  };
+
+  var state = {
+    tasks: [],
+    current: null,
+    recording: false,
+    recTaskId: null,
+    recStartedAt: 0,
+    recCount: 0,
+    run: null,
+    runActive: false,
+    editingEventId: null,
+    inspectorNodes: [],
+    tab: 'control',
+    statusTimer: null,
+    frameTimer: null,
+    runTimer: null,
+    recTimer: null,
+    pressTimer: null,
+    toastTimer: null,
+    frameBusy: false,
+    lastBlobURL: null,
+    failCount: 0,
+    down: null
+  };
+
+  function headers() {
+    return TOKEN ? { 'X-Token': TOKEN } : {};
+  }
+
+  function showMask(show) {
+    $('tokenMask').classList.toggle('hidden', !show);
+  }
+
+  async function api(path, options) {
+    options = options || {};
+    var init = Object.assign({ cache: 'no-store' }, options);
+    init.headers = Object.assign({}, headers(), options.headers || {});
+    var res = await fetch(path, init);
+    var data = null;
+    try { data = await res.json(); } catch (e) { /* ignore */ }
+    if (!res.ok) {
+      if (res.status === 401) showMask(true);
+      throw new Error((data && (data.error || data.message)) || ('HTTP ' + res.status));
+    }
+    return data || {};
+  }
+
+  function jsonPost(path, body) {
+    return api(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  function jsonPatch(path, body) {
+    return api(path, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    });
+  }
+
+  function jsonDelete(path) {
+    return api(path, { method: 'DELETE' });
+  }
+
+  function setState(ok, text) {
+    pill.classList.toggle('online', ok);
+    pill.classList.toggle('offline', !ok);
+    statusText.textContent = text;
+  }
+
+  function setHint(text, bad) {
+    hint.textContent = text;
+    hint.style.color = bad ? '#ff9b9b' : '';
+  }
+
+  function toast(msg, bad) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.toggle('bad', !!bad);
+    t.classList.add('show');
+    clearTimeout(state.toastTimer);
+    state.toastTimer = setTimeout(function () { t.classList.remove('show'); }, 1800);
+  }
+
+  function clearPressTimer() {
+    if (state.pressTimer) {
+      clearTimeout(state.pressTimer);
+      state.pressTimer = null;
+    }
+  }
+
+  async function refreshStatus() {
+    if (!TOKEN) { showMask(true); return; }
+    try {
+      var s = await api('/api/status');
+      setState(true, '已连接');
+      $('session').textContent = s.session || '—';
+      if (s.device) $('size').textContent = s.device.width + ' × ' + s.device.height + ' pt';
+      if (s.recording) {
+        if (s.recording.active) {
+          if (!state.recording || state.recTaskId !== s.recording.taskId) {
+            applyRecording(s.recording);
+          } else {
+            state.recCount = s.recording.count;
+            updateRecTime();
+          }
+        } else if (state.recording) {
+          applyRecording(s.recording);
+        }
+      }
+      if (s.run && s.run.state === 'running' && !state.runActive) {
+        refreshRun();
+      }
+      if (state.failCount > 0) setHint('已恢复连接', false);
+      state.failCount = 0;
+    } catch (e) {
+      state.failCount += 1;
+      setState(false, '未连接');
+      setHint('未连接：' + e.message, true);
+    }
+  }
+
+  async function loadFrame() {
+    if (!TOKEN || state.frameBusy || document.hidden) return;
+    state.frameBusy = true;
+    var started = performance.now();
+    try {
+      var res = await fetch('/api/screen.png?t=' + encodeURIComponent(TOKEN) + '&_=' + Date.now(), {
+        cache: 'no-store',
+        headers: headers()
+      });
+      if (!res.ok) {
+        var msg = 'HTTP ' + res.status;
+        try { var j = await res.json(); msg = j.error || msg; } catch (e) { /* ignore */ }
+        if (res.status === 401) showMask(true);
+        throw new Error(msg);
+      }
+      var blob = await res.blob();
+      var url = URL.createObjectURL(blob);
+      var probe = new Image();
+      await new Promise(function (resolve, reject) {
+        probe.onload = resolve;
+        probe.onerror = reject;
+        probe.src = url;
+      });
+      img.src = url;
+      img.style.visibility = 'visible';
+      empty.classList.add('hidden');
+      if (state.lastBlobURL) URL.revokeObjectURL(state.lastBlobURL);
+      state.lastBlobURL = url;
+      $('latency').textContent = Math.round(performance.now() - started) + ' ms';
+      setState(true, '已连接');
+      setHint('在画面上单击 = 点击 · 按住拖动 = 滑动 · 长按 = 长按', false);
+      state.failCount = 0;
+    } catch (e) {
+      state.failCount += 1;
+      setState(false, '未连接');
+      setHint('画面获取失败：' + e.message, true);
+    } finally {
+      state.frameBusy = false;
+    }
+  }
+
+  function ripple(clientX, clientY) {
+    var r = stage.getBoundingClientRect();
+    var d = document.createElement('div');
+    d.className = 'ripple';
+    d.style.left = (clientX - r.left) + 'px';
+    d.style.top = (clientY - r.top) + 'px';
+    stage.appendChild(d);
+    setTimeout(function () { d.remove(); }, 520);
+  }
+
+  function frac(rect, clientX, clientY) {
+    return {
+      fx: Math.min(1, Math.max(0, (clientX - rect.left) / rect.width)),
+      fy: Math.min(1, Math.max(0, (clientY - rect.top) / rect.height))
+    };
+  }
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+
+  function typeLabel(t) {
+    return TYPE_LABELS[t] || t || '未知';
+  }
+
+  function isSupported(t) {
+    return !!SUPPORTED[t];
+  }
+
+  function defaultDesc(e) {
+    var t = e.type;
+    if (t === 'click') return '点击 (' + e.x + ', ' + e.y + ')';
+    if (t === 'double_click') return '双击 (' + e.x + ', ' + e.y + ')';
+    if (t === 'long_press') return '长按 (' + e.x + ', ' + e.y + ') ' + (e.pressDuration || 1) + 's';
+    if (t === 'swipe') return '滑动 (' + e.startX + ',' + e.startY + ') -> (' + e.endX + ',' + e.endY + ')';
+    return '';
+  }
+
+  function eventTypeLabel(e) {
+    var loc = e.locator;
+    if (loc && loc.strategy && loc.strategy !== 'point' && (loc.value || '').trim()) {
+      if (e.type === 'click') return '控件单击';
+      if (e.type === 'double_click') return '控件双击';
+      if (e.type === 'long_press') return '控件长按';
+    }
+    return typeLabel(e.type);
+  }
+
+  function eventText(e) {
+    var loc = e.locator;
+    if (loc && loc.strategy && loc.strategy !== 'point' && (loc.value || '').trim()) {
+      var locText = '控件 ' + loc.strategy + ': ' + loc.value + ' · 超时 ' + (loc.timeout || 5) + 's';
+      if (e.allowFallback === false) locText += ' · 不回退';
+      return locText;
+    }
+    if (e.type === 'wait') return '等待 ' + (e.waitDuration || 1) + 's';
+    if (e.type === 'screenshot') return '截图';
+    if (e.type === 'launch_app' || e.type === 'kill_app') {
+      return typeLabel(e.type) + ' ' + (e.bundleIdentifier || '');
+    }
+    return e.remark || defaultDesc(e) || typeLabel(e.type);
+  }
+
+  function enabledEvents() {
+    if (!state.current || !state.current.events) return [];
+    return state.current.events.filter(function (e) { return e.isEnabled !== false; });
+  }
+
+  function taskPath() {
+    return '/api/tasks/' + encodeURIComponent(state.current ? state.current.id : '');
+  }
+
+  function renderTaskSelect() {
+    taskSelect.innerHTML = '';
+    if (!state.tasks.length) {
+      var o = document.createElement('option');
+      o.value = '';
+      o.textContent = '（还没有任务）';
+      taskSelect.appendChild(o);
+    } else {
+      state.tasks.forEach(function (t) {
+        var opt = document.createElement('option');
+        opt.value = t.id;
+        opt.textContent = t.name + ' · ' + (t.events ? t.events.length : 0) + ' 步 / ' + (t.loopCount || 1) + ' 轮';
+        taskSelect.appendChild(opt);
+      });
+      taskSelect.value = state.current ? state.current.id : '';
+    }
+  }
+
+  function renderTaskMeta() {
+    var t = state.current;
+    taskName.value = t ? (t.name || '') : '';
+    taskGroup.value = t ? (t.group || '默认分组') : '';
+    taskLoop.value = t ? (t.loopCount || 1) : 1;
+  }
+
+  function renderEvents() {
+    var t = state.current;
+    var list = (t && t.events) ? t.events : [];
+    var enabled = list.filter(function (e) { return e.isEnabled !== false; }).length;
+    $('eventCount').textContent = list.length ? ('共 ' + list.length + ' 步 · 启用 ' + enabled) : '';
+    if (!list.length) {
+      eventList.innerHTML = '<div class="empty small">还没有步骤。点“开始录制”，然后在手机上操作。</div>';
+      return;
+    }
+    var html = '';
+    list.forEach(function (e, i) {
+      var supported = isSupported(e.type);
+      var checked = e.isEnabled === false ? '' : ' checked';
+      var delay = Number(e.delay);
+      if (isNaN(delay)) delay = 0;
+      html += '<div class="evt' + (supported ? '' : ' unsupported') + '" data-id="' + esc(e.id) + '">' +
+        '<input type="checkbox" class="evtEnabled"' + checked + ' title="启用/禁用">' +
+        '<span class="evtIdx">' + (i + 1) + '</span>' +
+        '<span class="evtType ' + esc(e.type) + '">' + esc(eventTypeLabel(e)) + '</span>' +
+        '<span class="evtDesc" title="' + esc(eventText(e)) + '">' + esc(eventText(e)) + '</span>' +
+        '<span class="evtDelay"><input class="delayInput" type="number" min="0" max="60" step="0.1" value="' + delay + '">s</span>' +
+        '<span class="evtBtns">' +
+          '<button class="mini" data-act="run" title="单步执行">▶</button>' +
+          '<button class="mini" data-act="edit" title="编辑">✎</button>' +
+          '<button class="mini" data-act="up" title="上移">↑</button>' +
+          '<button class="mini" data-act="down" title="下移">↓</button>' +
+          '<button class="mini danger" data-act="del" title="删除">×</button>' +
+        '</span>' +
+      '</div>';
+    });
+    eventList.innerHTML = html;
+  }
+
+  function updateBadges() {
+    $('recBadge').classList.toggle('hidden', !state.recording);
+    $('runBadge').classList.toggle('hidden', !state.runActive);
+    stage.classList.toggle('recActive', state.recording);
+    stage.classList.toggle('runActive', state.runActive);
+    var overlay = $('stageOverlay');
+    if (state.recording) {
+      overlay.textContent = '● 录制中';
+      overlay.className = 'stageOverlay rec';
+    } else if (state.runActive && state.run) {
+      overlay.textContent = '执行中 · 循环 ' + (state.run.loop || 0) + '/' + (state.run.loops || 0);
+      overlay.className = 'stageOverlay run';
+    } else {
+      overlay.textContent = '';
+      overlay.className = 'stageOverlay hidden';
+    }
+  }
+
+  function updateButtons() {
+    var hasTask = !!state.current;
+    var locked = state.runActive;
+    taskSelect.disabled = state.recording || locked || !state.tasks.length;
+    taskName.disabled = locked || !hasTask;
+    taskGroup.disabled = locked || !hasTask;
+    taskLoop.disabled = locked || !hasTask;
+    $('saveTask').disabled = locked || !hasTask;
+    $('deleteTask').disabled = state.recording || locked || !hasTask;
+    $('newTask').disabled = state.recording || locked;
+    $('importMac').disabled = state.recording || locked;
+    $('startRec').disabled = state.recording || locked || !hasTask;
+    $('startRec').textContent = state.recording ? '录制中…' : '开始录制';
+    $('startRun').disabled = state.recording || locked || !hasTask || enabledEvents().length === 0;
+    $('addEvent').disabled = locked || !hasTask;
+    eventList.classList.toggle('locked', locked);
+    img.style.pointerEvents = locked ? 'none' : 'auto';
+    updateBadges();
+  }
+
+  function renderRecording() {
+    $('recBanner').classList.toggle('hidden', !state.recording);
+    if (state.recording) {
+      $('recCount').textContent = state.recCount;
+      updateRecTime();
+      if (!state.recTimer) state.recTimer = setInterval(updateRecTime, 1000);
+    } else if (state.recTimer) {
+      clearInterval(state.recTimer);
+      state.recTimer = null;
+    }
+    updateButtons();
+  }
+
+  function updateRecTime() {
+    if (!state.recording) return;
+    var sec = Math.max(0, Math.floor((Date.now() - state.recStartedAt) / 1000));
+    var m = Math.floor(sec / 60);
+    var s = sec % 60;
+    $('recTime').textContent = (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+    $('recCount').textContent = state.recCount;
+  }
+
+  function applyRecording(rec) {
+    var active = !!(rec && rec.active);
+    state.recording = active;
+    if (active) {
+      state.recTaskId = rec.taskId;
+      state.recStartedAt = rec.startedAtEpoch ? rec.startedAtEpoch * 1000 : Date.now();
+      state.recCount = rec.count || 0;
+      if (!state.tasks.length) {
+        loadTasks(rec.taskId);
+      } else if (state.current && state.current.id !== rec.taskId) {
+        var t = state.tasks.filter(function (x) { return x.id === rec.taskId; })[0];
+        if (t) selectTask(t.id);
+      }
+    } else {
+      if (rec && typeof rec.count === 'number') state.recCount = rec.count;
+      state.recTaskId = null;
+      state.recStartedAt = 0;
+    }
+    renderRecording();
+  }
+
+  async function refreshRecording() {
+    try {
+      var res = await api('/api/record/status');
+      applyRecording(res.recording);
+    } catch (e) { /* ignore */ }
+  }
+
+  function handleRecorded(res) {
+    if (!res || !res.recorded || !res.recordedTaskId) return;
+    if (state.current && res.recordedTaskId === state.current.id) {
+      if (!state.current.events) state.current.events = [];
+      state.current.events.push(res.recorded);
+      if (res.recordCount) state.recCount = res.recordCount;
+      renderEvents();
+      renderRecording();
+      eventList.scrollTop = eventList.scrollHeight;
+    } else {
+      loadTasks();
+    }
+    updateButtons();
+  }
+
+  async function perform(path, body, okText) {
+    try {
+      var res = await jsonPost(path, body);
+      handleRecorded(res);
+      if (okText) toast(okText);
+      setTimeout(loadFrame, 250);
+      setTimeout(loadFrame, 900);
+      return res;
+    } catch (e) {
+      toast(e.message, true);
+      setHint('操作失败：' + e.message, true);
+    }
+  }
+
+  img.addEventListener('pointerdown', function (e) {
+    if (!img.src) return;
+    if (state.runActive) { toast('任务执行中，已暂停手动操作', true); return; }
+    e.preventDefault();
+    img.setPointerCapture(e.pointerId);
+    state.down = {
+      x: e.clientX, y: e.clientY, t: performance.now(),
+      r: img.getBoundingClientRect(), moved: false, longFired: false
+    };
+    clearPressTimer();
+    state.pressTimer = setTimeout(function () {
+      state.pressTimer = null;
+      var d = state.down;
+      if (!d || d.moved || d.longFired || state.runActive) return;
+      d.longFired = true;
+      var p = frac(d.r, d.x, d.y);
+      perform('/api/longpress', { fx: p.fx, fy: p.fy, duration: 1.0 }, '已长按');
+    }, 700);
+  });
+
+  img.addEventListener('pointermove', function (e) {
+    var d = state.down;
+    if (!d) return;
+    if (Math.sqrt(Math.pow(e.clientX - d.x, 2) + Math.pow(e.clientY - d.y, 2)) > 10) {
+      d.moved = true;
+      clearPressTimer();
+    }
+  });
+
+  img.addEventListener('pointerup', async function (e) {
+    clearPressTimer();
+    if (!state.down) return;
+    var d = state.down;
+    state.down = null;
+    if (d.longFired) return;
+    if (state.runActive) return;
+    var dx = e.clientX - d.x;
+    var dy = e.clientY - d.y;
+    var dist = Math.sqrt(dx * dx + dy * dy);
+    var elapsed = performance.now() - d.t;
+    var p1 = frac(d.r, d.x, d.y);
+    var p2 = frac(d.r, e.clientX, e.clientY);
+    ripple(e.clientX, e.clientY);
+    if (dist < 10 && elapsed < 700) {
+      await perform('/api/tap', { fx: p2.fx, fy: p2.fy }, '已点击');
+    } else {
+      var duration = Math.min(3, Math.max(0.2, elapsed / 1000));
+      await perform('/api/swipe', {
+        fromFx: p1.fx, fromFy: p1.fy, toFx: p2.fx, toFy: p2.fy, duration: duration
+      }, '已滑动');
+    }
+  });
+
+  img.addEventListener('pointercancel', function () {
+    clearPressTimer();
+    state.down = null;
+  });
+
+  document.querySelectorAll('[data-btn]').forEach(function (btn) {
+    btn.addEventListener('click', async function () {
+      if (state.runActive) { toast('任务执行中，已暂停手动操作', true); return; }
+      try {
+        var res = await jsonPost('/api/button', { name: btn.dataset.btn });
+        handleRecorded(res);
+        toast(btn.textContent.trim() + ' 已发送');
+        setTimeout(loadFrame, 400);
+      } catch (e) {
+        toast(e.message, true);
+      }
+    });
+  });
+
+  $('send').addEventListener('click', async function () {
+    if (state.runActive) { toast('任务执行中，已暂停手动操作', true); return; }
+    var text = $('text').value;
+    if (!text.trim()) { toast('先输入文字', true); return; }
+    try {
+      await jsonPost('/api/type', { text: text });
+      toast('文字已发送');
+      setTimeout(loadFrame, 400);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  });
+
+  $('text').addEventListener('keydown', function (e) {
+    if (e.key === 'Enter') $('send').click();
+  });
+
+  $('refresh').addEventListener('click', function () {
+    refreshStatus();
+    loadFrame();
+  });
+
+  function selectTask(id) {
+    var t = state.tasks.filter(function (x) { return x.id === id; })[0];
+    if (!t) return;
+    state.current = t;
+    localStorage.setItem('iostest.taskId', t.id);
+    renderTaskSelect();
+    renderTaskMeta();
+    renderEvents();
+    updateButtons();
+  }
+
+  async function loadTasks(selectId) {
+    try {
+      var res = await api('/api/tasks');
+      state.tasks = res.tasks || [];
+      var wanted = selectId || (state.recording && state.recTaskId) ||
+        (state.current && state.current.id) || localStorage.getItem('iostest.taskId');
+      var task = null;
+      if (wanted) {
+        task = state.tasks.filter(function (t) { return t.id === wanted; })[0] || null;
+      }
+      if (state.recording && state.recTaskId) {
+        var recTask = state.tasks.filter(function (t) { return t.id === state.recTaskId; })[0];
+        if (recTask) task = recTask;
+      }
+      if (!task) task = state.tasks[0] || null;
+      state.current = task;
+      if (task) localStorage.setItem('iostest.taskId', task.id);
+      renderTaskSelect();
+      renderTaskMeta();
+      renderEvents();
+      updateButtons();
+    } catch (e) {
+      toast('读取任务失败：' + e.message, true);
+    }
+  }
+
+  async function saveTask() {
+    if (!state.current) return;
+    try {
+      var res = await jsonPatch(taskPath(), {
+        name: taskName.value,
+        group: taskGroup.value,
+        loopCount: Number(taskLoop.value) || 1
+      });
+      state.tasks = state.tasks.map(function (t) { return t.id === res.task.id ? res.task : t; });
+      state.current = res.task;
+      renderTaskSelect();
+      renderTaskMeta();
+      renderEvents();
+      updateButtons();
+      toast('任务已保存');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function newTask() {
+    var name = window.prompt('任务名称', '新任务');
+    if (!name) return;
+    try {
+      var res = await jsonPost('/api/tasks', { name: name, group: '默认分组', loopCount: 1 });
+      await loadTasks(res.task.id);
+      toast('已创建任务');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function deleteTask() {
+    if (!state.current) return;
+    if (!window.confirm('删除任务「' + state.current.name + '」及其所有步骤？')) return;
+    try {
+      await jsonDelete(taskPath());
+      state.current = null;
+      await loadTasks();
+      toast('任务已删除');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function importMac() {
+    try {
+      var res = await jsonPost('/api/tasks/import-mac', {});
+      await loadTasks();
+      toast('导入 ' + res.imported + ' 个任务' + (res.skipped ? '，跳过 ' + res.skipped + ' 个已存在' : ''));
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function startRecording() {
+    if (!state.current) { toast('先选择一个任务', true); return; }
+    clearPressTimer();
+    state.down = null;
+    try {
+      var res = await jsonPost('/api/record/start', { taskId: state.current.id });
+      applyRecording(res.recording);
+      toast('开始录制，去手机上操作');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function stopRecording() {
+    try {
+      var res = await jsonPost('/api/record/stop', {});
+      var n = res.recording ? res.recording.count : state.recCount;
+      applyRecording({ active: false, count: n });
+      await loadTasks();
+      toast('录制结束，本次新增 ' + (n || 0) + ' 步');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function startRun() {
+    if (!state.current) { toast('先选择一个任务', true); return; }
+    if (!enabledEvents().length) { toast('任务没有启用的步骤', true); return; }
+    clearPressTimer();
+    state.down = null;
+    var loops = Number(taskLoop.value) || 1;
+    try {
+      var res = await jsonPost('/api/run', { taskId: state.current.id, loopCount: loops });
+      state.run = res.run;
+      state.runActive = true;
+      state.current.loopCount = loops;
+      renderTaskSelect();
+      renderRun();
+      scheduleRunPoll(300);
+      toast('开始执行 ' + loops + ' 轮');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function stopRun() {
+    try {
+      await jsonPost('/api/run/stop', {});
+      toast('已请求停止');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  function scheduleRunPoll(delay) {
+    if (state.runTimer) clearTimeout(state.runTimer);
+    state.runTimer = setTimeout(refreshRun, delay == null ? 600 : delay);
+  }
+
+  async function refreshRun() {
+    if (state.runTimer) {
+      clearTimeout(state.runTimer);
+      state.runTimer = null;
+    }
+    try {
+      var res = await api('/api/run/status');
+      state.run = res.run || null;
+      state.runActive = !!(state.run && state.run.state === 'running');
+      renderRun();
+      if (state.runActive) scheduleRunPoll(600);
+    } catch (e) {
+      if (state.runActive) scheduleRunPoll(1500);
+    }
+  }
+
+  function markStepResult(r) {
+    var rows = document.querySelectorAll('#eventList .evt');
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove('ok', 'fail', 'skip');
+    if (!r || r.mode !== 'single' || !r.eventId || r.state === 'running') return;
+    var cls = '';
+    if (r.state === 'failed') cls = 'fail';
+    else if (r.skipped) cls = 'skip';
+    else if (r.state === 'completed') cls = 'ok';
+    if (!cls) return;
+    for (var j = 0; j < rows.length; j++) {
+      if (rows[j].getAttribute('data-id') === r.eventId) {
+        rows[j].classList.add(cls);
+        break;
+      }
+    }
+  }
+
+  function renderRun() {
+    var r = state.run;
+    state.runActive = !!(r && r.state === 'running');
+    var single = !!(r && r.mode === 'single');
+    if (state.runActive) {
+      clearPressTimer();
+      state.down = null;
+    }
+    if (!r) {
+      $('runPanel').classList.add('hidden');
+      $('lastShot').classList.add('hidden');
+      $('lastShot').removeAttribute('href');
+      markStepResult(null);
+      runLog.textContent = '（还没有执行记录）';
+      updateButtons();
+      return;
+    }
+    $('runPanel').classList.remove('hidden');
+    var text;
+    if (r.state === 'running') text = single ? '单步执行中' : '执行中';
+    else if (r.state === 'completed') text = single ? '单步完成' : '已完成';
+    else if (r.state === 'stopped') text = single ? '单步已停止' : '已停止';
+    else text = single ? '单步失败' : '执行失败';
+    $('runState').textContent = text;
+    $('runSummary').textContent = single
+      ? ((r.taskName || '') + ' · 单步')
+      : ((r.taskName || '') + ' · ' + (r.loops || 0) + ' 轮');
+    $('runBar').style.width = Math.max(0, Math.min(100, Number(r.percent) || 0)) + '%';
+    if (single) {
+      $('runInfo').textContent = '单步 · 成功 ' + (r.successes || 0) +
+        ' · 失败 ' + (r.failures || 0) + ' · 跳过 ' + (r.skipped || 0);
+    } else {
+      $('runInfo').textContent = '循环 ' + (r.loop || 0) + '/' + (r.loops || 0) +
+        ' · 事件 ' + (r.eventIndex || 0) + '/' + (r.totalEvents || 0) +
+        ' · 成功 ' + (r.successes || 0) + ' · 失败 ' + (r.failures || 0) +
+        ' · 跳过 ' + (r.skipped || 0);
+    }
+    runLog.textContent = (r.logs || []).join('\n') || '（无日志）';
+    runLog.scrollTop = runLog.scrollHeight;
+    if (r.lastScreenshot) {
+      $('lastShot').href = '/api/screenshots/' + encodeURIComponent(r.lastScreenshot) + '?t=' + encodeURIComponent(TOKEN);
+      $('lastShot').title = r.lastScreenshot;
+      $('lastShot').classList.remove('hidden');
+    } else {
+      $('lastShot').classList.add('hidden');
+      $('lastShot').removeAttribute('href');
+    }
+    markStepResult(r);
+    $('stopRun').classList.toggle('hidden', !state.runActive);
+    updateButtons();
+  }
+
+  // ---- 步骤编辑 / 控件树 ----
+
+  function ensureEventTypeOption(t) {
+    var sel = $('eventType');
+    var found = false;
+    for (var i = 0; i < sel.options.length; i++) {
+      if (sel.options[i].value === t) { found = true; break; }
+    }
+    if (!found && t) {
+      var opt = document.createElement('option');
+      opt.value = t;
+      opt.textContent = typeLabel(t) + '（暂不支持）';
+      sel.appendChild(opt);
+    }
+  }
+
+  function syncEventSections() {
+    var t = $('eventType').value;
+    var coord = (t === 'click' || t === 'double_click' || t === 'long_press');
+    $('coordSection').classList.toggle('hidden', !coord);
+    $('locatorSection').classList.toggle('hidden', !coord);
+    $('pressWrap').classList.toggle('hidden', t !== 'long_press');
+    $('swipeSection').classList.toggle('hidden', t !== 'swipe');
+    $('screenshotSection').classList.toggle('hidden', t !== 'screenshot');
+    $('waitSection').classList.toggle('hidden', t !== 'wait');
+    $('appSection').classList.toggle('hidden', t !== 'launch_app' && t !== 'kill_app');
+    var use = coord && $('useLocator').checked;
+    $('locatorFields').classList.toggle('hidden', !use);
+    $('coordHint').textContent = use
+      ? '控件找不到时回退到这里的 X/Y。'
+      : '录制会自动填坐标；也可以从控件树选择后自动回填。';
+  }
+
+  function setInput(id, value) {
+    var el = $(id);
+    if (!el) return;
+    if (value === null || value === undefined) el.value = '';
+    else el.value = value;
+  }
+
+  function openEventModal(event) {
+    state.editingEventId = event ? event.id : null;
+    $('eventTitle').textContent = event ? '编辑步骤' : '添加步骤';
+    var e = event || { type: 'click', delay: 1.0, isEnabled: true };
+    ensureEventTypeOption(e.type || 'click');
+    $('eventType').value = e.type || 'click';
+    $('eventRemark').value = e.remark || '';
+    setInput('eventDelay', e.delay === undefined || e.delay === null ? 1.0 : e.delay);
+    $('eventEnabled').checked = e.isEnabled !== false;
+    setInput('evX', e.x);
+    setInput('evY', e.y);
+    setInput('evPress', e.pressDuration || 1.0);
+    setInput('swStartX', e.startX);
+    setInput('swStartY', e.startY);
+    setInput('swEndX', e.endX);
+    setInput('swEndY', e.endY);
+    setInput('swDuration', e.swipeDuration || 0.5);
+    setInput('evWait', e.waitDuration || 1.0);
+    setInput('evBundle', e.bundleIdentifier || '');
+    var loc = e.locator;
+    var hasLoc = !!(loc && loc.strategy && loc.strategy !== 'point' && (loc.value || '').trim());
+    $('useLocator').checked = hasLoc;
+    if (hasLoc) {
+      var sel = $('locStrategy');
+      var ok = false;
+      for (var i = 0; i < sel.options.length; i++) {
+        if (sel.options[i].value === loc.strategy) { ok = true; break; }
+      }
+      if (!ok) {
+        var opt = document.createElement('option');
+        opt.value = loc.strategy;
+        opt.textContent = loc.strategy;
+        sel.appendChild(opt);
+      }
+      sel.value = loc.strategy;
+    } else {
+      $('locStrategy').value = 'accessibility_id';
+    }
+    $('locValue').value = hasLoc ? loc.value : '';
+    setInput('locTimeout', hasLoc ? (loc.timeout || 5) : 5);
+    setInput('locIndex', hasLoc && loc.index !== null && loc.index !== undefined ? loc.index : 0);
+    $('locatorFallback').checked = e.allowFallback !== false;
+    syncEventSections();
+    $('eventMask').classList.remove('hidden');
+    setTimeout(function () { $('eventType').focus(); }, 30);
+  }
+
+  function closeEventModal() {
+    $('eventMask').classList.add('hidden');
+    state.editingEventId = null;
+  }
+
+  function numOr(value, fallback) {
+    var n = Number(value);
+    return (value === '' || value === null || value === undefined || isNaN(n)) ? fallback : n;
+  }
+
+  function intOrNull(value) {
+    var n = Number(value);
+    return (value === '' || value === null || value === undefined || isNaN(n)) ? null : Math.round(n);
+  }
+
+  function buildEventFromForm() {
+    var t = $('eventType').value;
+    var e = {
+      type: t,
+      remark: $('eventRemark').value.trim(),
+      delay: numOr($('eventDelay').value, 1.0),
+      isEnabled: $('eventEnabled').checked
+    };
+    if (t === 'click' || t === 'double_click' || t === 'long_press') {
+      e.x = intOrNull($('evX').value);
+      e.y = intOrNull($('evY').value);
+      if (t === 'long_press') e.pressDuration = numOr($('evPress').value, 1.0);
+      if ($('useLocator').checked) {
+        var value = $('locValue').value.trim();
+        if (!value) throw new Error('控件定位需要填写匹配值');
+        e.locator = {
+          strategy: $('locStrategy').value,
+          value: value,
+          timeout: numOr($('locTimeout').value, 5.0),
+          index: Math.max(0, Math.round(numOr($('locIndex').value, 0)))
+        };
+        e.allowFallback = $('locatorFallback').checked;
+      } else if (e.x === null || e.y === null) {
+        throw new Error('请填写 X/Y，或勾选“使用控件定位”');
+      }
+    } else if (t === 'swipe') {
+      e.startX = intOrNull($('swStartX').value);
+      e.startY = intOrNull($('swStartY').value);
+      e.endX = intOrNull($('swEndX').value);
+      e.endY = intOrNull($('swEndY').value);
+      e.swipeDuration = numOr($('swDuration').value, 0.5);
+      if (e.startX === null || e.startY === null || e.endX === null || e.endY === null) {
+        throw new Error('滑动需要完整的起点/终点坐标');
+      }
+    } else if (t === 'wait') {
+      e.waitDuration = numOr($('evWait').value, 1.0);
+    } else if (t === 'screenshot') {
+      e.screenshotType = 'normal';
+    } else if (t === 'launch_app' || t === 'kill_app') {
+      e.bundleIdentifier = $('evBundle').value.trim();
+      if (!e.bundleIdentifier) throw new Error('请填写 Bundle ID');
+    }
+    return e;
+  }
+
+  async function saveEventFromForm() {
+    if (!state.current) return;
+    var payload;
+    try { payload = buildEventFromForm(); } catch (e) { toast(e.message, true); return; }
+    if (!state.current.events) state.current.events = [];
+    try {
+      if (state.editingEventId) {
+        var res = await jsonPatch(taskPath() + '/events/' + encodeURIComponent(state.editingEventId), payload);
+        var idx = state.current.events.findIndex(function (e) { return e.id === state.editingEventId; });
+        if (idx >= 0) state.current.events[idx] = res.event;
+        toast('步骤已更新');
+      } else {
+        var res2 = await jsonPost(taskPath() + '/events', payload);
+        state.current.events.push(res2.event);
+        toast('步骤已添加');
+      }
+      renderEvents();
+      renderTaskSelect();
+      updateButtons();
+      closeEventModal();
+      var list = $('eventList');
+      list.scrollTop = list.scrollHeight;
+    } catch (e) {
+      toast(e.message, true);
+    }
+  }
+
+  async function loadInspector() {
+    var list = $('inspectorList');
+    list.innerHTML = '';
+    $('inspectorStatus').textContent = '正在读取控件树…';
+    try {
+      var res = await api('/api/source');
+      state.inspectorNodes = res.nodes || [];
+      $('inspectorStatus').textContent = '共 ' + state.inspectorNodes.length + ' 个节点，点击一行使用。';
+      renderInspector();
+    } catch (e) {
+      state.inspectorNodes = [];
+      $('inspectorStatus').textContent = '读取失败：' + e.message;
+    }
+  }
+
+  function renderInspector() {
+    var q = $('inspectorSearch').value.trim().toLowerCase();
+    var list = $('inspectorList');
+    var nodes = state.inspectorNodes.filter(function (n) {
+      if (!q && (n.name || '').charAt(0) === '/') return false;
+      if (!q) return !!(n.name || n.label || n.value);
+      return (n.name || '').toLowerCase().indexOf(q) >= 0 ||
+        (n.label || '').toLowerCase().indexOf(q) >= 0 ||
+        (n.value || '').toLowerCase().indexOf(q) >= 0 ||
+        (n.type || '').toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 300);
+    if (!nodes.length) {
+      list.innerHTML = '<div class="empty small">没有匹配的控件</div>';
+      return;
+    }
+    var html = '';
+    nodes.forEach(function (n) {
+      var text = n.label || n.name || n.value || (n.type || '').replace('XCUIElementType', '');
+      var center = Math.round((n.x || 0) + (n.width || 0) / 2) + ',' +
+        Math.round((n.y || 0) + (n.height || 0) / 2);
+      var idx = state.inspectorNodes.indexOf(n);
+      html += '<button class="nodeItem" data-idx="' + idx + '">' +
+        '<span class="nodeType">' + esc((n.type || '').replace('XCUIElementType', '')) + '</span>' +
+        '<span class="nodeText">' + esc(text) + '</span>' +
+        '<span class="nodeRect">' + center + '</span>' +
+      '</button>';
+    });
+    list.innerHTML = html;
+  }
+
+  function pickInspectorNode(node) {
+    var strategy = 'predicate';
+    var value = '';
+    if (node.name) {
+      strategy = 'accessibility_id';
+      value = node.name;
+    } else if (node.label) {
+      strategy = 'label';
+      value = node.label;
+    } else if (node.type) {
+      strategy = 'predicate';
+      value = 'type == "' + node.type + '"';
+    }
+    $('locStrategy').value = strategy;
+    $('locValue').value = value;
+    setInput('locTimeout', 5);
+    setInput('locIndex', 0);
+    $('useLocator').checked = true;
+    var cx = Math.round((node.x || 0) + (node.width || 0) / 2);
+    var cy = Math.round((node.y || 0) + (node.height || 0) / 2);
+    setInput('evX', cx);
+    setInput('evY', cy);
+    var label = node.label || node.name || (node.type || '').replace('XCUIElementType', '');
+    if (label) $('eventRemark').value = '控件: ' + label;
+    syncEventSections();
+    $('inspectorMask').classList.add('hidden');
+    toast('已填入控件定位');
+  }
+
+  function openInspector() {
+    $('inspectorMask').classList.remove('hidden');
+    if (state.inspectorNodes.length) renderInspector();
+    else loadInspector();
+  }
+
+  $('addEvent').addEventListener('click', function () { openEventModal(null); });
+  $('eventType').addEventListener('change', syncEventSections);
+  $('useLocator').addEventListener('change', syncEventSections);
+  $('eventClose').addEventListener('click', closeEventModal);
+  $('eventCancel').addEventListener('click', closeEventModal);
+  $('eventSaveBtn').addEventListener('click', saveEventFromForm);
+  $('pickNode').addEventListener('click', openInspector);
+  $('inspectorClose').addEventListener('click', function () { $('inspectorMask').classList.add('hidden'); });
+  $('inspectorReload').addEventListener('click', loadInspector);
+  $('inspectorSearch').addEventListener('input', renderInspector);
+  $('inspectorList').addEventListener('click', function (ev) {
+    var btn = ev.target.closest('.nodeItem');
+    if (!btn) return;
+    var idx = Number(btn.getAttribute('data-idx'));
+    var node = state.inspectorNodes[idx];
+    if (node) pickInspectorNode(node);
+  });
+
+  taskSelect.addEventListener('change', function () {
+    selectTask(taskSelect.value);
+  });
+
+  $('newTask').addEventListener('click', newTask);
+  $('saveTask').addEventListener('click', saveTask);
+  $('deleteTask').addEventListener('click', deleteTask);
+  $('importMac').addEventListener('click', importMac);
+  $('startRec').addEventListener('click', startRecording);
+  $('stopRec').addEventListener('click', stopRecording);
+  $('startRun').addEventListener('click', startRun);
+  $('stopRun').addEventListener('click', stopRun);
+
+  eventList.addEventListener('change', async function (ev) {
+    var row = ev.target.closest('.evt');
+    if (!row || !state.current) return;
+    var id = row.getAttribute('data-id');
+    var event = (state.current.events || []).filter(function (e) { return e.id === id; })[0];
+    if (!event) return;
+    try {
+      if (ev.target.classList.contains('evtEnabled')) {
+        var r1 = await jsonPatch(taskPath() + '/events/' + encodeURIComponent(id), {
+          isEnabled: ev.target.checked
+        });
+        event.isEnabled = r1.event.isEnabled;
+      } else if (ev.target.classList.contains('delayInput')) {
+        var v = Number(ev.target.value);
+        if (isNaN(v) || v < 0) v = 0;
+        var r2 = await jsonPatch(taskPath() + '/events/' + encodeURIComponent(id), { delay: v });
+        event.delay = r2.event.delay;
+        ev.target.value = event.delay;
+      }
+      updateButtons();
+    } catch (e) {
+      toast(e.message, true);
+      loadTasks();
+    }
+  });
+
+  eventList.addEventListener('click', async function (ev) {
+    var btn = ev.target.closest('button[data-act]');
+    if (!btn || !state.current) return;
+    var row = btn.closest('.evt');
+    var id = row ? row.getAttribute('data-id') : '';
+    var act = btn.getAttribute('data-act');
+    try {
+      if (act === 'run') {
+        if (state.runActive) { toast('任务执行中，请先停止', true); return; }
+        if (state.recording) { toast('正在录制，请先停止录制', true); return; }
+        try {
+          var runRes = await jsonPost(taskPath() + '/events/' + encodeURIComponent(id) + '/run', {});
+          state.run = runRes.run;
+          state.runActive = true;
+          renderRun();
+          scheduleRunPoll(250);
+          toast('单步执行中');
+        } catch (e) {
+          toast(e.message, true);
+        }
+        return;
+      }
+      if (act === 'edit') {
+        var evt = (state.current.events || []).filter(function (e) { return e.id === id; })[0];
+        if (evt) openEventModal(evt);
+        return;
+      }
+      if (act === 'del') {
+        if (!window.confirm('删除这一步？')) return;
+        await jsonDelete(taskPath() + '/events/' + encodeURIComponent(id));
+        state.current.events = (state.current.events || []).filter(function (e) { return e.id !== id; });
+        renderEvents();
+        updateButtons();
+        toast('已删除');
+      } else if (act === 'up' || act === 'down') {
+        var res = await jsonPost(taskPath() + '/events/' + encodeURIComponent(id) + '/move', {
+          direction: act
+        });
+        state.current.events = res.events || state.current.events;
+        renderEvents();
+      }
+    } catch (e) {
+      toast(e.message, true);
+      loadTasks();
+    }
+  });
+
+  document.querySelectorAll('.tab').forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      state.tab = btn.dataset.tab;
+      document.querySelectorAll('.tab').forEach(function (b) {
+        b.classList.toggle('active', b === btn);
+      });
+      tabControl.classList.toggle('hidden', state.tab !== 'control');
+      tabTasks.classList.toggle('hidden', state.tab !== 'tasks');
+      if (state.tab === 'tasks') {
+        refreshRecording();
+        refreshRun();
+      }
+    });
+  });
+
+  $('tokenGo').addEventListener('click', function () {
+    var v = $('tokenInput').value.trim();
+    if (!v) return;
+    if (v.indexOf('t=') >= 0) {
+      try {
+        var u = new URL(v, location.href);
+        v = u.searchParams.get('t') || v;
+      } catch (e) { /* ignore */ }
+    }
+    TOKEN = v;
+    sessionStorage.setItem('iostest.token', v);
+    history.replaceState(null, '', '?t=' + encodeURIComponent(v));
+    $('tokenMask').classList.add('hidden');
+    boot();
+  });
+
+  async function boot() {
+    if (!TOKEN) { showMask(true); return; }
+    setState(false, '连接中…');
+    refreshStatus();
+    loadFrame();
+    if (!state.statusTimer) state.statusTimer = setInterval(refreshStatus, 4000);
+    if (!state.frameTimer) state.frameTimer = setInterval(loadFrame, 850);
+    await loadTasks();
+    await refreshRecording();
+    await refreshRun();
+  }
+
+  document.addEventListener('visibilitychange', function () {
+    if (!document.hidden) loadFrame();
+  });
+
+  window.addEventListener('beforeunload', function () {
+    if (state.lastBlobURL) URL.revokeObjectURL(state.lastBlobURL);
+  });
+
+  boot();
+})();
+</script>
+</body>
+</html>

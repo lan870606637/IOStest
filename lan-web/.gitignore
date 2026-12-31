@@ -1,0 +1,8 @@
+.token
+.url
+.last_session
+.server.log
+tasks_data.json
+tasks_data.json.tmp
+__pycache__/
+screenshots/
