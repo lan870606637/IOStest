@@ -1,5 +1,18 @@
 # LAN Web 控制台（任务版）
 
+## ECSDKFW 第 50 版的可选 iPhone 控制和双画面录制
+
+1. 在 Mac 的 IOStest 根目录运行 `bash lan-web/start.sh`。如果已有旧服务，先退出旧进程，更新 server.py 后重启。保持 Mac 自动化工具打开，并在录制/预览页点击一次建立 Appium 会话。
+2. Windows 打开 ECSDKFW 第 50 版，在 MCP 面板点击「配置 iPhone 远程地址」，粘贴 Mac 输出的完整地址（含 ?t= 令牌）。留空确认可移除配置。也可设置 ECSDK_IOS_URL（无路径和查询参数）及 ECSDK_IOS_TOKEN，环境变量优先。
+3. 同一台 Windows 上使用第 50 版的 MCP 连接。stdio 客户端将启动程序改为第 50 版 EXE，参数为 --mcp-stdio。手动 HTTP 模式从新版复制连接配置。重新连接后检查 ios_status 和 ios_screen。使用 ios_observe，传入 instrument=1，可同时查看手机、仪表和控件。控件坐标是 iOS points，手势使用截图像素和 screen_id，截图 90 秒后过期。
+4. 确认 Mac 和语音注入指向同一台手机。先让 ECSDK 仪表正常出画，再按原流程运行 iOS 语音测试。录制器并行探测手机首帧，在仪表初始化完成后最多额外等待 0.9 秒。成功时自动弹出双画面预览，关闭预览不影响录制。输出在 %LOCALAPPDATA%\ECSDKFW\reports\voice 对应用例的 recording.mp4。视频编码 10 fps，左侧按截图更新，最快约每 350 毫秒一张，实际受 Mac 和网络速度限制。
+5. 未配置、认证失败、无会话或首帧超时，沿用仪表单录。连续三次获取手机帧失败时，左侧显示断连并继续录仪表，本轮不再重连。video.phone_status 标明 unavailable、disconnected 或 single_frame，phone_last_at 和 phone_lost_at 为可用的时间信息。缺少画面时不能认定手机 UI 通过。真仪表直连且无视频源的 physical 模式仍不录制。
+
+**操作接口** 向 Mac 请求时用 X-Token 鉴权。新增 POST /api/element 支持 find、click、clear、wait_gone，传 strategy、value、可选 index 和 timeout。POST /api/doubletap 使用 fx、fy 比例坐标。POST /api/app 支持 current、launch、activate、terminate、state、keyboard_hide，其中应用操作传 bundle_id。操作完成后重新观察界面，超时先核对结果再决定是否重试。
+
+**配置保护** 完整地址包含控制凭据。仅在可信测试局域网使用。GUI 将令牌保存在当前用户的 %LOCALAPPDATA%\ECSDKFW\ios_remote.json 明文文件中，不要随报告分发。
+
+
 用 Windows 浏览器操作 Mac 上连接的 iPhone，并管理任务：**录制步骤、循环执行、查看进度和日志**。
 不修改、不重启 Mac 端程序。
 

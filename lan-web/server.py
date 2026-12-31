@@ -1381,7 +1381,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
 
     def _send_bytes(self, data, content_type):
@@ -1393,7 +1393,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
 
     def _send_index(self):
@@ -1415,7 +1415,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
-        except (BrokenPipeError, ConnectionResetError):
+        except ConnectionError:
             pass
 
     def _guard(self, query):
@@ -1588,6 +1588,54 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/run/stop":
                 stopped = RUN.stop()
                 return self._send_json({"ok": True, "stopped": stopped, "run": RUN.brief()})
+
+            if path in ("/api/element", "/api/app", "/api/doubletap"):
+                if self._reject_if_running():
+                    return
+                if RECORDING.active():
+                    return self._send_json({"ok": False, "error": "请先停止网页录制"}, 409)
+                if path == "/api/doubletap":
+                    fx, fy = self._fraction(data.get("fx")), self._fraction(data.get("fy"))
+                    w, h = HUB.rect()
+                    HUB.double_tap_point(min(w - 1, round(fx * w)), min(h - 1, round(fy * h)))
+                    return self._send_json({"ok": True})
+                action = data.get("action")
+                if path == "/api/app":
+                    scripts = {"launch": "launchApp", "activate": "activateApp",
+                               "terminate": "terminateApp", "state": "queryAppState",
+                               "current": "activeAppInfo", "keyboard_hide": "hideKeyboard"}
+                    if not isinstance(action, str) or action not in scripts:
+                        raise ValueError("未知应用操作")
+                    args = {}
+                    if action not in ("current", "keyboard_hide"):
+                        bundle = data.get("bundle_id")
+                        if not isinstance(bundle, str) or not re.fullmatch(r"[A-Za-z0-9.-]{1,255}", bundle):
+                            raise ValueError("需要有效的 bundle_id")
+                        args["bundleId"] = bundle
+                    value = HUB.session_call("/execute/sync", "POST",
+                                             {"script": "mobile: " + scripts[action], "args": [args]})
+                    return self._send_json({"ok": True, "result": value})
+                loc = normalize_locator(data)
+                if (action not in ("find", "click", "clear", "wait_gone") or not loc["value"]
+                        or data.get("strategy") not in LOCATOR_STRATEGIES or loc["strategy"] == "point"):
+                    raise ValueError("需要有效的控件操作和定位条件")
+                deadline = time.monotonic() + min(20, loc["timeout"])
+                while True:
+                    element = HUB.find_element(loc)
+                    if bool(element) != (action == "wait_gone"):
+                        break
+                    if time.monotonic() >= deadline:
+                        return self._send_json({"ok": True, "matched": False, "found": bool(element)})
+                    time.sleep(.25)
+                rect = HUB.element_rect(element) if element else None
+                if action in ("click", "clear"):
+                    if self._reject_if_running():
+                        return
+                    if action == "click":
+                        HUB.click_element(element)
+                    else:
+                        HUB.session_call("/element/%s/clear" % element, "POST", {})
+                return self._send_json({"ok": True, "matched": True, "found": bool(element), "rect": rect})
 
             if path == "/api/tap":
                 if self._reject_if_running():
